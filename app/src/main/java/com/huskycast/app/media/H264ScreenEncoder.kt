@@ -6,6 +6,7 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Surface
@@ -32,7 +33,6 @@ class H264ScreenEncoder(
         if (!running.compareAndSet(false, true)) return
 
         try {
-            // Android 14+ 必须在 createVirtualDisplay 之前注册 MediaProjection.Callback
             val callback = object : MediaProjection.Callback() {
                 override fun onStop() {
                     CastStateHolder.log("系统已停止屏幕共享")
@@ -82,6 +82,8 @@ class H264ScreenEncoder(
             setInteger(MediaFormat.KEY_BIT_RATE, config.bitrateBps)
             setInteger(MediaFormat.KEY_FRAME_RATE, config.fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            // 静态画面每 100ms 自动补一帧，防止骑行桌面静止时仪表收不到视频流而超时黑屏
+            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
             setInteger(
                 MediaFormat.KEY_PROFILE,
                 MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
@@ -112,6 +114,7 @@ class H264ScreenEncoder(
                 setInteger(MediaFormat.KEY_BIT_RATE, config.bitrateBps)
                 setInteger(MediaFormat.KEY_FRAME_RATE, config.fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
             }
             MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
                 configure(fallbackFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -123,9 +126,22 @@ class H264ScreenEncoder(
         val info = MediaCodec.BufferInfo()
         var frameCounter = 0
         var lastFpsTimestamp = System.currentTimeMillis()
+        var lastSyncRequest = 0L
         var totalSent = 0L
 
         while (running.get()) {
+            val nowMs = System.currentTimeMillis()
+            // 每 1.5 秒主动请求一次 IDR 关键帧，确保仪表切入画面后秒出图
+            if (nowMs - lastSyncRequest >= 1500L) {
+                lastSyncRequest = nowMs
+                runCatching {
+                    val params = Bundle().apply {
+                        putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                    }
+                    encoder.setParameters(params)
+                }
+            }
+
             val outIndex = try {
                 encoder.dequeueOutputBuffer(info, 25_000)
             } catch (_: Throwable) {
