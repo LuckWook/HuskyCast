@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -15,11 +16,13 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.IntentCompat
 import com.huskycast.app.MainActivity
 import com.huskycast.app.core.CastStateHolder
 import com.huskycast.app.core.ConnectionState
 import com.huskycast.app.media.H264ScreenEncoder
+import com.huskycast.app.media.OffscreenCarPlayEncoder
 import com.huskycast.app.model.HuskyPrefs
 import com.huskycast.app.network.HuskyWifiConnector
 import com.huskycast.app.network.LanBrowserMirrorServer
@@ -43,6 +46,7 @@ class ProjectionForegroundService : Service() {
     private val transport = RidedaemonTransport()
     private var mediaProjection: MediaProjection? = null
     private var encoder: H264ScreenEncoder? = null
+    private var offscreenEncoder: OffscreenCarPlayEncoder? = null
     private var lanServer: LanBrowserMirrorServer? = null
 
     private var lastLocation: Location? = null
@@ -83,6 +87,16 @@ class ProjectionForegroundService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
+            ACTION_START_OFFSCREEN_HUD -> {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    buildNotification("真·息屏直推中（可锁屏放兜里）"),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+                startGpsTracking()
+                startOffscreenHudLoop()
+            }
             ACTION_START -> {
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
                 val data = IntentCompat.getParcelableExtra(intent, EXTRA_RESULT_DATA, Intent::class.java)
@@ -93,7 +107,12 @@ class ProjectionForegroundService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                startForeground(NOTIFICATION_ID, buildNotification("正在连接哈士奇 150 仪表..."))
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    buildNotification("正在连接哈士奇 150 仪表..."),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                )
                 startGpsTracking()
                 startCastingLoop(resultCode, data)
             }
@@ -107,12 +126,78 @@ class ProjectionForegroundService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                startForeground(NOTIFICATION_ID, buildNotification("正在启动局域网浏览器投屏..."))
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    buildNotification("正在启动局域网浏览器投屏..."),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                )
                 startGpsTracking()
                 startLanBrowserCast(resultCode, data)
             }
         }
         return START_STICKY
+    }
+
+    private fun startOffscreenHudLoop() {
+        stopActiveStreamsOnly()
+        val config = HuskyPrefs.load(this)
+        connectBluetoothSafely()
+
+        sessionJob = serviceScope.launch {
+            var retryDelayMs = 3000L
+            while (isActive) {
+                CastStateHolder.update {
+                    it.copy(state = ConnectionState.CONNECTING_WIFI, message = "正在连接 ${config.ssid}...")
+                }
+
+                val wifiNetwork = wifiConnector.connectToHuskyAp(config.ssid, config.password)
+
+                CastStateHolder.update {
+                    it.copy(state = ConnectionState.DISCOVERING_HUD, message = "正在与哈士奇 150 握手...")
+                }
+
+                val startRes = transport.startSession(this@ProjectionForegroundService, wifiNetwork, config)
+                if (startRes.isSuccess) {
+                    val host = startRes.getOrDefault("EasyConn")
+                    retryDelayMs = 3000L
+                    CastStateHolder.update {
+                        it.copy(
+                            state = ConnectionState.STREAMING,
+                            hudHost = host,
+                            message = "真·息屏直推中（可按电源键锁屏）"
+                        )
+                    }
+                    updateNotification("真·息屏直推中 · 手机可锁屏放兜里")
+
+                    offscreenEncoder?.stop()
+                    offscreenEncoder = OffscreenCarPlayEncoder(this@ProjectionForegroundService, config) { bytes, isKey ->
+                        transport.pushAvccOrAnnexBFrame(bytes, isKey)
+                    }.also { it.start() }
+
+                    while (isActive && CastStateHolder.status.value.state == ConnectionState.STREAMING) {
+                        delay(1500)
+                    }
+                } else {
+                    val errMsg = startRes.exceptionOrNull()?.message ?: "握手失败"
+                    CastStateHolder.log("息屏直推连接异常: $errMsg")
+                    if (!config.autoReconnect) {
+                        CastStateHolder.update {
+                            it.copy(state = ConnectionState.ERROR, message = errMsg)
+                        }
+                        break
+                    }
+                    CastStateHolder.update {
+                        it.copy(
+                            state = ConnectionState.RECONNECTING,
+                            message = "连接断开，${retryDelayMs / 1000}秒后自动重连..."
+                        )
+                    }
+                    delay(retryDelayMs)
+                    retryDelayMs = (retryDelayMs * 2).coerceAtMost(10_000L)
+                }
+            }
+        }
     }
 
     private fun startLanBrowserCast(resultCode: Int, data: Intent) {
@@ -157,17 +242,7 @@ class ProjectionForegroundService : Service() {
 
         val config = HuskyPrefs.load(this)
         val densityDpi = resources.displayMetrics.densityDpi
-
-        // 同时连接哈士奇 150 仪表 BLE 蓝牙（不抢占头盔音乐通道）
-        runCatching {
-            btConnector?.let { bt ->
-                bt.javaClass.methods.firstOrNull {
-                    it.name.contains("connect", ignoreCase = true) &&
-                        !it.name.contains("disconnect", ignoreCase = true) &&
-                        it.parameterCount == 0
-                }?.invoke(bt)
-            }
-        }
+        connectBluetoothSafely()
 
         sessionJob = serviceScope.launch {
             var retryDelayMs = 3000L
@@ -227,6 +302,18 @@ class ProjectionForegroundService : Service() {
         }
     }
 
+    private fun connectBluetoothSafely() {
+        runCatching {
+            btConnector?.let { bt ->
+                bt.javaClass.methods.firstOrNull {
+                    it.name.contains("connect", ignoreCase = true) &&
+                        !it.name.contains("disconnect", ignoreCase = true) &&
+                        it.parameterCount == 0
+                }?.invoke(bt)
+            }
+        }
+    }
+
     private fun startGpsTracking() {
         runCatching {
             val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
@@ -239,6 +326,8 @@ class ProjectionForegroundService : Service() {
         sessionJob = null
         lanServer?.stop()
         lanServer = null
+        offscreenEncoder?.stop()
+        offscreenEncoder = null
         encoder?.stop()
         encoder = null
         transport.stopSession()
@@ -309,6 +398,7 @@ class ProjectionForegroundService : Service() {
         const val CHANNEL_ID = "huskycast_projection"
         const val NOTIFICATION_ID = 15001
         const val ACTION_START = "com.huskycast.app.ACTION_START"
+        const val ACTION_START_OFFSCREEN_HUD = "com.huskycast.app.ACTION_START_OFFSCREEN_HUD"
         const val ACTION_START_LAN_BROWSER = "com.huskycast.app.ACTION_START_LAN_BROWSER"
         const val ACTION_STOP = "com.huskycast.app.ACTION_STOP"
         const val EXTRA_RESULT_CODE = "extra_result_code"
