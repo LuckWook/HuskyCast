@@ -13,7 +13,13 @@ android {
         minSdk = 31
         targetSdk = 35
         versionCode = 1
-        versionName = "1.0.0-husky150"
+        versionName = "1.1.0-husky150-amap"
+
+        manifestPlaceholders["AMAP_API_KEY"] = System.getenv("AMAP_API_KEY") ?: ""
+
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     buildTypes {
@@ -51,6 +57,9 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // 高德官方多合一 SDK（3D 地图 + 导航 + 定位 + POI 搜索，内部无类冲突）
+    implementation("com.amap.api:navi-3dmap-location-search:10.0.700_3dmap10.0.700_loc6.4.5_sea9.7.2")
 
     // EasyConn / CarbitLink transport library built by GitHub Actions (gomobile bind)
     implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar", "*.jar"))))
