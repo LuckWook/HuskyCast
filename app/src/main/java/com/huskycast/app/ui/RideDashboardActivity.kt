@@ -188,8 +188,9 @@ class RideDashboardActivity : ComponentActivity() {
                         IconButton(onClick = { launchExternalApp("com.baidu.BaiduMap") }) {
                             Icon(Icons.Default.Map, contentDescription = "百度地图", tint = Color(0xFF81C784))
                         }
-                        IconButton(onClick = { launchExternalApp("IconButton(onClick = { launchExternalApp("com.luna.music") }) {                          Icon(Icons.Default.MusicNote, contentDescription = "汽水音乐", tint = Color(0xFF00E5A0))                      }") }) {
-                            Icon(Icons.Default.MusicNote, contentDescription = "音乐", tint = Color(0xFFFF8A65))
+                        IconButton(onClick = { launchExternalApp("com.luna.music") }) {
+                            Icon(Icons.Default.MusicNote, contentDescription = "汽水音乐", tint = Color(0xFF00E5A0))
+                        }
                         }
                     }
 
