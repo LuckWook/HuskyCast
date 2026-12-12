@@ -29,6 +29,10 @@ class H264ScreenEncoder(
 
     private var cachedSpsPps: ByteArray? = null
 
+    // 5 寸摩托车 TFT 仪表标准 16 像素对齐分辨率 (800x480)
+    private val encodeWidth = 800
+    private val encodeHeight = 480
+
     fun start(densityDpi: Int) {
         if (!running.compareAndSet(false, true)) return
 
@@ -48,8 +52,8 @@ class H264ScreenEncoder(
 
             val display = mediaProjection.createVirtualDisplay(
                 "HuskyCastDisplay",
-                config.width,
-                config.height,
+                encodeWidth,
+                encodeHeight,
                 densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 surface,
@@ -62,7 +66,7 @@ class H264ScreenEncoder(
             virtualDisplay = display
 
             workerThread = Thread({ drainLoop(encoder) }, "HuskyCast-H264").apply { start() }
-            CastStateHolder.log("H.264 编码器已启动: ${config.width}x${config.height} @ ${config.fps}fps")
+            CastStateHolder.log("H.264 编码器已启动: ${encodeWidth}x${encodeHeight} @ ${config.fps}fps")
         } catch (t: Throwable) {
             CastStateHolder.log("H.264 编码器启动失败: ${t.javaClass.simpleName}: ${t.message}")
             stop()
@@ -72,8 +76,8 @@ class H264ScreenEncoder(
     private fun createConfiguredEncoder(): MediaCodec {
         val preferredFormat = MediaFormat.createVideoFormat(
             MediaFormat.MIMETYPE_VIDEO_AVC,
-            config.width,
-            config.height
+            encodeWidth,
+            encodeHeight
         ).apply {
             setInteger(
                 MediaFormat.KEY_COLOR_FORMAT,
@@ -82,7 +86,6 @@ class H264ScreenEncoder(
             setInteger(MediaFormat.KEY_BIT_RATE, config.bitrateBps)
             setInteger(MediaFormat.KEY_FRAME_RATE, config.fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            // 静态画面每 100ms 自动补一帧，防止骑行桌面静止时仪表收不到视频流而超时黑屏
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
             setInteger(
                 MediaFormat.KEY_PROFILE,
@@ -104,8 +107,8 @@ class H264ScreenEncoder(
             CastStateHolder.log("编码器回退基础配置: ${e.message}")
             val fallbackFormat = MediaFormat.createVideoFormat(
                 MediaFormat.MIMETYPE_VIDEO_AVC,
-                config.width,
-                config.height
+                encodeWidth,
+                encodeHeight
             ).apply {
                 setInteger(
                     MediaFormat.KEY_COLOR_FORMAT,
@@ -131,7 +134,6 @@ class H264ScreenEncoder(
 
         while (running.get()) {
             val nowMs = System.currentTimeMillis()
-            // 每 1.5 秒主动请求一次 IDR 关键帧，确保仪表切入画面后秒出图
             if (nowMs - lastSyncRequest >= 1500L) {
                 lastSyncRequest = nowMs
                 runCatching {
@@ -162,8 +164,11 @@ class H264ScreenEncoder(
 
                         if (isConfig) {
                             cachedSpsPps = raw
+                            // 同时把 SPS/PPS 单独记录一次，方便核对
+                            val head = raw.take(16).joinToString(" ") { "%02X".format(it) }
+                            CastStateHolder.log("编码器输出 SPS/PPS (size=${raw.size}, head=$head)")
                         } else {
-                            val au = buildAnnexBAccessUnit(raw, isKey)
+                            val au = buildCleanAnnexB(raw, isKey)
                             onEncodedFrame(au, isKey)
                             frameCounter++
                             totalSent++
@@ -187,12 +192,20 @@ class H264ScreenEncoder(
         }
     }
 
-    private fun buildAnnexBAccessUnit(rawFrame: ByteArray, isKeyFrame: Boolean): ByteArray {
-        val out = ByteArrayOutputStream(rawFrame.size + 64)
-        out.write(byteArrayOf(0x00, 0x00, 0x00, 0x01, 0x09, 0xF0.toByte()))
-        if (isKeyFrame) {
-            cachedSpsPps?.let { out.write(it) }
+    private fun buildCleanAnnexB(rawFrame: ByteArray, isKeyFrame: Boolean): ByteArray {
+        // 不再手动叠加 09 F0 AUD，直接交给 ridedaemon-lib 封装标准 Annex-B 帧
+        if (!isKeyFrame) return rawFrame
+        val spsPps = cachedSpsPps ?: return rawFrame
+        // 如果编码器本身已在关键帧里带了 SPS(0x67)，就不重复拼
+        if (rawFrame.size >= 5 &&
+            rawFrame[0] == 0.toByte() && rawFrame[1] == 0.toByte() &&
+            rawFrame[2] == 0.toByte() && rawFrame[3] == 1.toByte() &&
+            (rawFrame[4].toInt() and 0x1F) == 7
+        ) {
+            return rawFrame
         }
+        val out = ByteArrayOutputStream(spsPps.size + rawFrame.size)
+        out.write(spsPps)
         out.write(rawFrame)
         return out.toByteArray()
     }
