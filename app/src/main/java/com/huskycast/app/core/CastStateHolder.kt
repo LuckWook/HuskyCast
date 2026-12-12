@@ -30,6 +30,9 @@ data class CastStatus(
     val speedKmh: Float = 0f,
     val tripDistanceKm: Float = 0f,
     val hudHost: String = "",
+    val mediaTitle: String = "汽水音乐",
+    val mediaArtist: String = "点击同步当前播放歌名",
+    val isMediaPlaying: Boolean = false,
     val recentLogs: List<String> = emptyList()
 )
 
@@ -46,7 +49,6 @@ object CastStateHolder {
         val file = File(context.applicationContext.filesDir, "huskycast_blackbox.log")
         logFile = file
 
-        // 启动时恢复上次闪退前保存的黑匣子日志
         synchronized(fileLock) {
             if (file.exists()) {
                 val saved = runCatching { file.readLines(Charsets.UTF_8) }
@@ -58,7 +60,6 @@ object CastStateHolder {
             }
         }
 
-        // 安装全局未捕获异常拦截器，闪退前强制落盘堆栈
         val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
@@ -102,7 +103,6 @@ object CastStateHolder {
                     fos.flush()
                     fos.fd.sync()
                 }
-                // 控制日志文件体积，仅保留最新 80 行
                 if (file.length() > 32 * 1024) {
                     val tail = file.readLines(Charsets.UTF_8).takeLast(60)
                     file.writeText(tail.joinToString("\n") + "\n", Charsets.UTF_8)
