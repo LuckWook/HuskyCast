@@ -29,9 +29,9 @@ class H264ScreenEncoder(
 
     private var cachedSpsPps: ByteArray? = null
 
-    // 5 寸摩托车 TFT 仪表标准 16 像素对齐分辨率 (800x480)
+    // 22 款三阳哈士奇 150 仪表实测协商分辨率：0x0320 x 0x0160 = 800 x 352（16 像素整数倍）
     private val encodeWidth = 800
-    private val encodeHeight = 480
+    private val encodeHeight = 352
 
     fun start(densityDpi: Int) {
         if (!running.compareAndSet(false, true)) return
@@ -66,9 +66,9 @@ class H264ScreenEncoder(
             virtualDisplay = display
 
             workerThread = Thread({ drainLoop(encoder) }, "HuskyCast-H264").apply { start() }
-            CastStateHolder.log("H.264 编码器已启动: ${encodeWidth}x${encodeHeight} @ ${config.fps}fps")
+            CastStateHolder.log("H.264 编码器已启动: ${encodeWidth}x${encodeHeight} @${config.fps}fps")
         } catch (t: Throwable) {
-            CastStateHolder.log("H.264 编码器启动失败: ${t.javaClass.simpleName}: ${t.message}")
+            CastStateHolder.log("H.264 编码器启动失败: ${t.javaClass.simpleName}:${t.message}")
             stop()
         }
     }
@@ -164,7 +164,6 @@ class H264ScreenEncoder(
 
                         if (isConfig) {
                             cachedSpsPps = raw
-                            // 同时把 SPS/PPS 单独记录一次，方便核对
                             val head = raw.take(16).joinToString(" ") { "%02X".format(it) }
                             CastStateHolder.log("编码器输出 SPS/PPS (size=${raw.size}, head=$head)")
                         } else {
@@ -193,10 +192,8 @@ class H264ScreenEncoder(
     }
 
     private fun buildCleanAnnexB(rawFrame: ByteArray, isKeyFrame: Boolean): ByteArray {
-        // 不再手动叠加 09 F0 AUD，直接交给 ridedaemon-lib 封装标准 Annex-B 帧
         if (!isKeyFrame) return rawFrame
         val spsPps = cachedSpsPps ?: return rawFrame
-        // 如果编码器本身已在关键帧里带了 SPS(0x67)，就不重复拼
         if (rawFrame.size >= 5 &&
             rawFrame[0] == 0.toByte() && rawFrame[1] == 0.toByte() &&
             rawFrame[2] == 0.toByte() && rawFrame[3] == 1.toByte() &&
