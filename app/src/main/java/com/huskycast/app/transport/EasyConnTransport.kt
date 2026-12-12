@@ -254,7 +254,7 @@ class RidedaemonTransport : EasyConnTransport {
         }
     }
 
-    override fun stopSession() {
+override fun stopSession() {
         val session = sessionObj
         sessionObj = null
         pushMethod = null
@@ -265,3 +265,5 @@ class RidedaemonTransport : EasyConnTransport {
             }
         }
         stopMethod = null
+    }
+}
