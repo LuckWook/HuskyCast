@@ -1,0 +1,46 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 深邃暗黑底色 -->
+    <path
+        android:fillColor="#0B1218"
+        android:pathData="M0,0h108v108h-108z" />
+
+    <!-- 外圈霓虹绿科技光环 -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#1B3B33"
+        android:strokeWidth="3"
+        android:pathData="M54,14 A40,40 0 1,1 53.99,14 Z" />
+
+    <!-- 仪表宽屏轮廓（哈士奇150 TFT风格） -->
+    <path
+        android:fillColor="#13222E"
+        android:strokeColor="#00E5A0"
+        android:strokeWidth="3.2"
+        android:pathData="M24,38 L32,30 L76,30 L84,38 L84,68 L76,76 L32,76 L24,68 Z" />
+
+    <!-- 中央导航骑行箭头 -->
+    <path
+        android:fillColor="#00E5A0"
+        android:pathData="M54,39 L67,66 L54,60 L41,66 Z" />
+
+    <!-- 顶部无线投屏信号弧（内弧） -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:pathData="M45,24 Q54,18 63,24" />
+
+    <!-- 顶部无线投屏信号弧（外弧） -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#00E5A0"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:pathData="M39,19 Q54,10 69,19" />
+</vector>
