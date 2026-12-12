@@ -5,13 +5,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.BatteryManager
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -57,7 +60,7 @@ import java.util.Locale
 
 private data class ActiveMediaUi(
     val title: String = "未在播放音乐",
-    val artist: String = "打开汽水音乐即可同步",
+    val artist: String = "点击播放键后台唤醒汽水音乐",
     val isPlaying: Boolean = false,
     val artwork: Bitmap? = null,
     val controller: MediaController? = null,
@@ -340,7 +343,7 @@ private fun RideDashboardScreen(
                             }
                         }
 
-                        // 右下：汽水音乐实时封面 + 切歌控制（缺权限时点击直达通知使用权）
+                        // 右下：汽水音乐实时封面 + 后台静默唤醒控制卡片
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -418,7 +421,12 @@ private fun RideDashboardScreen(
                                             if (mediaUi.needsPermission) {
                                                 openNotificationListenerSettings(context)
                                             } else {
-                                                mediaUi.controller?.transportControls?.skipToPrevious()
+                                                val ctrl = mediaUi.controller?.transportControls
+                                                if (ctrl != null) {
+                                                    ctrl.skipToPrevious()
+                                                } else {
+                                                    sendBackgroundMediaKey(context, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                                                }
                                             }
                                         },
                                     contentAlignment = Alignment.Center
@@ -444,7 +452,13 @@ private fun RideDashboardScreen(
                                                 if (ctrl != null) {
                                                     if (mediaUi.isPlaying) ctrl.pause() else ctrl.play()
                                                 } else {
-                                                    launchExternalApp(context, "com.luna.music", "汽水音乐")
+                                                    // 优先不跳转 App，直接后台静默唤醒汽水音乐播放
+                                                    sendBackgroundMediaKey(context, KeyEvent.KEYCODE_MEDIA_PLAY)
+                                                    Toast.makeText(
+                                                        context,
+                                                        "已后台唤醒播放汽水音乐",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
                                                 }
                                             }
                                         },
@@ -466,7 +480,12 @@ private fun RideDashboardScreen(
                                             if (mediaUi.needsPermission) {
                                                 openNotificationListenerSettings(context)
                                             } else {
-                                                mediaUi.controller?.transportControls?.skipToNext()
+                                                val ctrl = mediaUi.controller?.transportControls
+                                                if (ctrl != null) {
+                                                    ctrl.skipToNext()
+                                                } else {
+                                                    sendBackgroundMediaKey(context, KeyEvent.KEYCODE_MEDIA_NEXT)
+                                                }
                                             }
                                         },
                                     contentAlignment = Alignment.Center
@@ -619,6 +638,31 @@ private fun openNotificationListenerSettings(context: Context) {
         })
     }.onFailure {
         Toast.makeText(context, "请在系统设置中开启 HuskyCast 通知使用权", Toast.LENGTH_LONG).show()
+    }
+}
+
+private fun sendBackgroundMediaKey(context: Context, keyCode: Int) {
+    runCatching {
+        val now = SystemClock.uptimeMillis()
+        val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0)
+        val up = KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0)
+
+        // 1. 优先向汽水音乐定向发送媒体按键广播（不切前台）
+        val lunaDown = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
+            setPackage("com.luna.music")
+            putExtra(Intent.EXTRA_KEY_EVENT, down)
+        }
+        val lunaUp = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
+            setPackage("com.luna.music")
+            putExtra(Intent.EXTRA_KEY_EVENT, up)
+        }
+        context.sendBroadcast(lunaDown)
+        context.sendBroadcast(lunaUp)
+
+        // 2. 同时分发系统全局硬件媒体键（等同蓝牙耳机播放键）
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        audioManager.dispatchMediaKeyEvent(down)
+        audioManager.dispatchMediaKeyEvent(up)
     }
 }
 
