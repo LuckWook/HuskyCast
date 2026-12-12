@@ -21,6 +21,7 @@ import com.huskycast.app.core.CastStateHolder
 import com.huskycast.app.core.ConnectionState
 import com.huskycast.app.media.H264ScreenEncoder
 import com.huskycast.app.model.HuskyPrefs
+import com.huskycast.app.network.HuskyBluetoothConnector
 import com.huskycast.app.network.HuskyWifiConnector
 import com.huskycast.app.transport.RidedaemonTransport
 import kotlinx.coroutines.CoroutineScope
@@ -38,6 +39,7 @@ class ProjectionForegroundService : Service() {
     private var sessionJob: Job? = null
 
     private lateinit var wifiConnector: HuskyWifiConnector
+    private lateinit var btConnector: HuskyBluetoothConnector
     private val transport = RidedaemonTransport()
     private var mediaProjection: MediaProjection? = null
     private var encoder: H264ScreenEncoder? = null
@@ -65,6 +67,7 @@ class ProjectionForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         wifiConnector = HuskyWifiConnector(this)
+        btConnector = HuskyBluetoothConnector(this)
         createNotificationChannel()
     }
 
@@ -108,7 +111,7 @@ class ProjectionForegroundService : Service() {
                     it.copy(state = ConnectionState.CONNECTING_WIFI, message = "正在连接 ${config.ssid}...")
                 }
 
-                // Try Wi-Fi specifier first; if user already connected manually, proceed to discovery
+                btConnector.connectDashboard()
                 wifiConnector.connectToHuskyAp(config.ssid, config.password)
 
                 CastStateHolder.update {
@@ -135,7 +138,6 @@ class ProjectionForegroundService : Service() {
                             transport.pushAvccOrAnnexBFrame(bytes, isKey)
                         }.also { it.start(densityDpi) }
                     }
-                    // Keep alive until cancelled or error
                     while (isActive && CastStateHolder.status.value.state == ConnectionState.STREAMING) {
                         delay(1500)
                     }
@@ -177,6 +179,7 @@ class ProjectionForegroundService : Service() {
         runCatching { mediaProjection?.stop() }
         mediaProjection = null
         wifiConnector.disconnect()
+        btConnector.disconnect()
         runCatching {
             val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
             lm.removeUpdates(locationListener)
