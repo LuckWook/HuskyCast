@@ -23,9 +23,12 @@
 
     <application
         android:allowBackup="true"
+        android:icon="@drawable/ic_husky_logo"
+        android:roundIcon="@drawable/ic_husky_logo"
         android:label="HuskyCast"
         android:supportsRtl="true"
         android:theme="@style/Theme.HuskyCast">
+       
 
         <activity
             android:name=".MainActivity"
