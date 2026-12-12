@@ -11,8 +11,6 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.BatteryManager
 import android.os.Bundle
-import android.view.WindowInsets
-import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -44,6 +42,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.huskycast.app.MainActivity
 import com.huskycast.app.core.CastStateHolder
 import com.huskycast.app.core.ConnectionState
@@ -66,14 +67,16 @@ class RideDashboardActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        hideSystemBars()
 
         setContent {
             RideDashboardScreen(
                 onSetLowBrightness = { low ->
-                    val lp = window.attributes
-                    lp.screenBrightness = if (low) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-                    window.attributes = lp
+                    runCatching {
+                        val lp = window.attributes
+                        lp.screenBrightness =
+                            if (low) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                        window.attributes = lp
+                    }
                 },
                 onOpenMainSettings = {
                     startActivity(Intent(this, MainActivity::class.java).apply {
@@ -82,20 +85,26 @@ class RideDashboardActivity : ComponentActivity() {
                 }
             )
         }
+
+        // 必须在 setContent 之后延迟隐藏系统栏，避免 HyperOS / Android 14+ 启动闪退
+        window.decorView.post {
+            runCatching { hideSystemBars() }
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemBars()
+        if (hasFocus) {
+            runCatching { hideSystemBars() }
+        }
     }
 
     private fun hideSystemBars() {
-        window.setDecorFitsSystemWindows(false)
-        window.insetsController?.let { controller ->
-            controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-            controller.systemBarsBehavior =
-                WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        }
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
     }
 }
 
@@ -251,7 +260,6 @@ private fun RideDashboardScreen(
                             .fillMaxHeight(),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        // 右上：投屏状态 + 1% 背光防误触月亮 + 设置按钮
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -461,7 +469,6 @@ private fun RideDashboardScreen(
             }
         }
 
-        // 透明防误触层：手机背光降至 1% 省电，画面保持透明不黑屏，仪表端继续正常显示导航与音乐
         if (antiTouchNightMode) {
             Box(
                 modifier = Modifier
