@@ -6,7 +6,6 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Surface
@@ -29,9 +28,11 @@ class H264ScreenEncoder(
 
     private var cachedSpsPps: ByteArray? = null
 
-    // 22 款三阳哈士奇 150 仪表实测协商分辨率：0x0320 x 0x0160 = 800 x 352（16 像素整数倍）
+    // 22 款三阳哈士奇 150 实测精确分辨率：800 x 352
     private val encodeWidth = 800
     private val encodeHeight = 352
+    // 针对 800x352 锁定 1.5Mbps 恒定码率，防止切换高德/地图滑动时码率突刺导致车机绿屏
+    private val stableBitrateBps = 1_500_000
 
     fun start(densityDpi: Int) {
         if (!running.compareAndSet(false, true)) return
@@ -66,9 +67,9 @@ class H264ScreenEncoder(
             virtualDisplay = display
 
             workerThread = Thread({ drainLoop(encoder) }, "HuskyCast-H264").apply { start() }
-            CastStateHolder.log("H.264 编码器已启动: ${encodeWidth}x${encodeHeight} @${config.fps}fps")
+            CastStateHolder.log("H.264 稳定编码器已启动: ${encodeWidth}x${encodeHeight} @ ${config.fps}fps CBR 1.5M")
         } catch (t: Throwable) {
-            CastStateHolder.log("H.264 编码器启动失败: ${t.javaClass.simpleName}:${t.message}")
+            CastStateHolder.log("H.264 编码器启动失败: ${t.javaClass.simpleName}: ${t.message}")
             stop()
         }
     }
@@ -83,9 +84,15 @@ class H264ScreenEncoder(
                 MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
             )
-            setInteger(MediaFormat.KEY_BIT_RATE, config.bitrateBps)
+            setInteger(MediaFormat.KEY_BIT_RATE, stableBitrateBps)
+            setInteger(
+                MediaFormat.KEY_BITRATE_MODE,
+                MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
+            )
             setInteger(MediaFormat.KEY_FRAME_RATE, config.fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            // 严禁 B 帧，避免摩托车硬解器参考帧错乱引发绿屏闪烁
+            setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
             setInteger(
                 MediaFormat.KEY_PROFILE,
@@ -104,7 +111,7 @@ class H264ScreenEncoder(
             first
         } catch (e: Throwable) {
             runCatching { first.release() }
-            CastStateHolder.log("编码器回退基础配置: ${e.message}")
+            CastStateHolder.log("CBR 配置回退标准模式: ${e.message}")
             val fallbackFormat = MediaFormat.createVideoFormat(
                 MediaFormat.MIMETYPE_VIDEO_AVC,
                 encodeWidth,
@@ -114,7 +121,7 @@ class H264ScreenEncoder(
                     MediaFormat.KEY_COLOR_FORMAT,
                     MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
                 )
-                setInteger(MediaFormat.KEY_BIT_RATE, config.bitrateBps)
+                setInteger(MediaFormat.KEY_BIT_RATE, stableBitrateBps)
                 setInteger(MediaFormat.KEY_FRAME_RATE, config.fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                 setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
@@ -129,21 +136,9 @@ class H264ScreenEncoder(
         val info = MediaCodec.BufferInfo()
         var frameCounter = 0
         var lastFpsTimestamp = System.currentTimeMillis()
-        var lastSyncRequest = 0L
         var totalSent = 0L
 
         while (running.get()) {
-            val nowMs = System.currentTimeMillis()
-            if (nowMs - lastSyncRequest >= 1500L) {
-                lastSyncRequest = nowMs
-                runCatching {
-                    val params = Bundle().apply {
-                        putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
-                    }
-                    encoder.setParameters(params)
-                }
-            }
-
             val outIndex = try {
                 encoder.dequeueOutputBuffer(info, 25_000)
             } catch (_: Throwable) {
@@ -160,12 +155,11 @@ class H264ScreenEncoder(
                         buffer.get(raw)
 
                         val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                        val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                        val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0 ||
+                            containsIdrNal(raw)
 
                         if (isConfig) {
                             cachedSpsPps = raw
-                            val head = raw.take(16).joinToString(" ") { "%02X".format(it) }
-                            CastStateHolder.log("编码器输出 SPS/PPS (size=${raw.size}, head=$head)")
                         } else {
                             val au = buildCleanAnnexB(raw, isKey)
                             onEncodedFrame(au, isKey)
@@ -189,6 +183,19 @@ class H264ScreenEncoder(
                 }
             }
         }
+    }
+
+    private fun containsIdrNal(data: ByteArray): Boolean {
+        if (data.size < 5) return false
+        for (i in 0 until minOf(data.size - 4, 64)) {
+            if (data[i] == 0.toByte() && data[i + 1] == 0.toByte() &&
+                data[i + 2] == 0.toByte() && data[i + 3] == 1.toByte()
+            ) {
+                val nalType = data[i + 4].toInt() and 0x1F
+                if (nalType == 5) return true
+            }
+        }
+        return false
     }
 
     private fun buildCleanAnnexB(rawFrame: ByteArray, isKeyFrame: Boolean): ByteArray {
