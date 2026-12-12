@@ -6,6 +6,8 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
+import android.os.Handler
+import android.os.Looper
 import android.view.Surface
 import com.huskycast.app.core.CastStateHolder
 import com.huskycast.app.model.HuskyConfig
@@ -21,6 +23,7 @@ class H264ScreenEncoder(
     private var inputSurface: Surface? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var workerThread: Thread? = null
+    private var projectionCallback: MediaProjection.Callback? = null
     private val running = AtomicBoolean(false)
 
     private var cachedSpsPps: ByteArray? = null
@@ -28,7 +31,46 @@ class H264ScreenEncoder(
     fun start(densityDpi: Int) {
         if (!running.compareAndSet(false, true)) return
 
-        val format = MediaFormat.createVideoFormat(
+        try {
+            // Android 14+ 必须在 createVirtualDisplay 之前注册 MediaProjection.Callback
+            val callback = object : MediaProjection.Callback() {
+                override fun onStop() {
+                    CastStateHolder.log("系统已停止屏幕共享")
+                    stop()
+                }
+            }
+            mediaProjection.registerCallback(callback, Handler(Looper.getMainLooper()))
+            projectionCallback = callback
+
+            val encoder = createConfiguredEncoder()
+            val surface = encoder.createInputSurface()
+            encoder.start()
+
+            val display = mediaProjection.createVirtualDisplay(
+                "HuskyCastDisplay",
+                config.width,
+                config.height,
+                densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                surface,
+                null,
+                null
+            )
+
+            codec = encoder
+            inputSurface = surface
+            virtualDisplay = display
+
+            workerThread = Thread({ drainLoop(encoder) }, "HuskyCast-H264").apply { start() }
+            CastStateHolder.log("H.264 编码器已启动: ${config.width}x${config.height} @ ${config.fps}fps")
+        } catch (t: Throwable) {
+            CastStateHolder.log("H.264 编码器启动失败: ${t.javaClass.simpleName}: ${t.message}")
+            stop()
+        }
+    }
+
+    private fun createConfiguredEncoder(): MediaCodec {
+        val preferredFormat = MediaFormat.createVideoFormat(
             MediaFormat.MIMETYPE_VIDEO_AVC,
             config.width,
             config.height
@@ -44,31 +86,37 @@ class H264ScreenEncoder(
                 MediaFormat.KEY_PROFILE,
                 MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
             )
+            setInteger(
+                MediaFormat.KEY_LEVEL,
+                MediaCodecInfo.CodecProfileLevel.AVCLevel31
+            )
             setInteger(MediaFormat.KEY_LATENCY, 1)
         }
 
-        val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        val surface = encoder.createInputSurface()
-        encoder.start()
-
-        val display = mediaProjection.createVirtualDisplay(
-            "HuskyCastDisplay",
-            config.width,
-            config.height,
-            densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            surface,
-            null,
-            null
-        )
-
-        codec = encoder
-        inputSurface = surface
-        virtualDisplay = display
-
-        workerThread = Thread({ drainLoop(encoder) }, "HuskyCast-H264").apply { start() }
-        CastStateHolder.log("H.264 编码器已启动: ${config.width}x${config.height} @ ${config.fps}fps")
+        val first = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        return try {
+            first.configure(preferredFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            first
+        } catch (e: Throwable) {
+            runCatching { first.release() }
+            CastStateHolder.log("编码器回退基础配置: ${e.message}")
+            val fallbackFormat = MediaFormat.createVideoFormat(
+                MediaFormat.MIMETYPE_VIDEO_AVC,
+                config.width,
+                config.height
+            ).apply {
+                setInteger(
+                    MediaFormat.KEY_COLOR_FORMAT,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+                )
+                setInteger(MediaFormat.KEY_BIT_RATE, config.bitrateBps)
+                setInteger(MediaFormat.KEY_FRAME_RATE, config.fps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            }
+            MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
+                configure(fallbackFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            }
+        }
     }
 
     private fun drainLoop(encoder: MediaCodec) {
@@ -83,37 +131,42 @@ class H264ScreenEncoder(
             } catch (_: Throwable) {
                 break
             }
+
             if (outIndex >= 0) {
-                val buffer = encoder.getOutputBuffer(outIndex)
-                if (buffer != null && info.size > 0) {
-                    buffer.position(info.offset)
-                    buffer.limit(info.offset + info.size)
-                    val raw = ByteArray(info.size)
-                    buffer.get(raw)
+                try {
+                    val buffer = encoder.getOutputBuffer(outIndex)
+                    if (buffer != null && info.size > 0) {
+                        buffer.position(info.offset)
+                        buffer.limit(info.offset + info.size)
+                        val raw = ByteArray(info.size)
+                        buffer.get(raw)
 
-                    val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                    val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                        val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                        val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
 
-                    if (isConfig) {
-                        cachedSpsPps = raw
-                    } else {
-                        val au = buildAnnexBAccessUnit(raw, isKey)
-                        onEncodedFrame(au, isKey)
-                        frameCounter++
-                        totalSent++
+                        if (isConfig) {
+                            cachedSpsPps = raw
+                        } else {
+                            val au = buildAnnexBAccessUnit(raw, isKey)
+                            onEncodedFrame(au, isKey)
+                            frameCounter++
+                            totalSent++
 
-                        val now = System.currentTimeMillis()
-                        if (now - lastFpsTimestamp >= 1000) {
-                            val fpsNow = frameCounter
-                            frameCounter = 0
-                            lastFpsTimestamp = now
-                            CastStateHolder.update {
-                                it.copy(fpsActual = fpsNow, framesSent = totalSent)
+                            val now = System.currentTimeMillis()
+                            if (now - lastFpsTimestamp >= 1000) {
+                                val fpsNow = frameCounter
+                                frameCounter = 0
+                                lastFpsTimestamp = now
+                                CastStateHolder.update {
+                                    it.copy(fpsActual = fpsNow, framesSent = totalSent)
+                                }
                             }
                         }
                     }
+                    encoder.releaseOutputBuffer(outIndex, false)
+                } catch (_: Throwable) {
+                    break
                 }
-                encoder.releaseOutputBuffer(outIndex, false)
             }
         }
     }
@@ -130,8 +183,11 @@ class H264ScreenEncoder(
 
     fun stop() {
         running.set(false)
-        runCatching { workerThread?.join(500) }
+        val thread = workerThread
         workerThread = null
+        if (thread != null && thread != Thread.currentThread()) {
+            runCatching { thread.join(500) }
+        }
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
         runCatching { codec?.stop() }
@@ -139,5 +195,9 @@ class H264ScreenEncoder(
         codec = null
         runCatching { inputSurface?.release() }
         inputSurface = null
+        projectionCallback?.let { cb ->
+            runCatching { mediaProjection.unregisterCallback(cb) }
+        }
+        projectionCallback = null
     }
 }
