@@ -112,13 +112,13 @@ class ProjectionForegroundService : Service() {
                 }
 
                 btConnector.connectDashboard()
-                wifiConnector.connectToHuskyAp(config.ssid, config.password)
+                val wifiNet = wifiConnector.connectToHuskyAp(config.ssid, config.password)
 
                 CastStateHolder.update {
                     it.copy(state = ConnectionState.DISCOVERING_HUD, message = "正在与哈士奇 150 握手...")
                 }
 
-                val startRes = transport.startSession(this@ProjectionForegroundService, config)
+                val startRes = transport.startSession(this@ProjectionForegroundService, wifiNet, config)
                 if (startRes.isSuccess) {
                     val host = startRes.getOrDefault("EasyConn")
                     retryDelayMs = 3000L
