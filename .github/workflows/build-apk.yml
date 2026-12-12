@@ -2,9 +2,7 @@ name: Build HuskyCast APK
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
@@ -16,37 +14,34 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           java-version: '21'
           distribution: 'temurin'
 
-      - name: Cache hudlib.aar (arm64)
-        id: hudlib-cache
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK & Platform 35
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;26.3.11579264"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> $GITHUB_ENV
+
+      - name: Cache hudlib.aar
+        id: cache-hudlib
         uses: actions/cache@v4
         with:
           path: app/libs/hudlib.aar
           key: hudlib-arm64-v1
 
-      - name: Configure Android SDK (and NDK on cache miss)
-        run: |
-          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          if [ "${{ steps.hudlib-cache.outputs.cache-hit }}" != "true" ]; then
-            sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;26.3.11579264"
-            echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> $GITHUB_ENV
-          else
-            sdkmanager "platforms;android-35" "build-tools;35.0.0"
-          fi
-
       - name: Set up Go
-        if: steps.hudlib-cache.outputs.cache-hit != 'true'
+        if: steps.cache-hudlib.outputs.cache-hit != 'true'
         uses: actions/setup-go@v5
         with:
           go-version: '1.23'
 
-      - name: Build arm64 hudlib.aar from ridedaemon-lib
-        if: steps.hudlib-cache.outputs.cache-hit != 'true'
+      - name: Build hudlib.aar (arm64 only)
+        if: steps.cache-hudlib.outputs.cache-hit != 'true'
         run: |
           go install golang.org/x/mobile/cmd/gomobile@latest
           go install golang.org/x/mobile/cmd/gobind@latest
@@ -58,12 +53,22 @@ jobs:
           gomobile bind -target=android/arm64 -androidapi 31 -o "$GITHUB_WORKSPACE/app/libs/hudlib.aar" ./hud/api
           ls -lh "$GITHUB_WORKSPACE/app/libs/hudlib.aar"
 
+      - name: Restore Fixed Debug Keystore for Amap SDK
+        run: |
+          mkdir -p ~/.android
+          cat << 'EOF' | base64 -d > ~/.android/debug.keystore
+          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
+          EOF
+          keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:"
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
 
       - name: Build Debug APK
+        env:
+          AMAP_API_KEY: ${{ secrets.AMAP_API_KEY }}
         run: gradle assembleDebug --stacktrace
 
       - name: Rename APK
