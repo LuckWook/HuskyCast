@@ -1,6 +1,8 @@
 package com.huskycast.app.ui
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -9,6 +11,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.Icon
@@ -21,8 +25,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -46,10 +52,11 @@ import com.amap.api.navi.enums.NaviType
 import com.amap.api.navi.model.AMapCalcRouteResult
 import com.amap.api.navi.model.NaviInfo
 import com.amap.api.navi.model.NaviPoi
+import com.amap.api.services.core.LatLonPoint
+import com.amap.api.services.core.PoiItemV2
 import com.amap.api.services.core.ServiceSettings
-import com.amap.api.services.help.Inputtips
-import com.amap.api.services.help.InputtipsQuery
-import com.amap.api.services.help.Tip
+import com.amap.api.services.poisearch.PoiResultV2
+import com.amap.api.services.poisearch.PoiSearchV2
 import com.huskycast.app.core.CastStateHolder
 import kotlin.math.roundToInt
 
@@ -61,6 +68,14 @@ private data class LiveNaviHud(
     val pathRemainSeconds: Int = 0,
     val speedKmh: Int = 0,
     val voiceText: String = ""
+)
+
+private data class SearchPlaceItem(
+    val name: String,
+    val address: String,
+    val poiId: String,
+    val lat: Double,
+    val lng: Double
 )
 
 private fun ensureAmapPrivacy(context: Context) {
@@ -88,6 +103,8 @@ fun EmbeddedAmapPanel(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     remember { ensureAmapPrivacy(context); true }
 
@@ -97,7 +114,8 @@ fun EmbeddedAmapPanel(
     var isCalculating by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var searchTips by remember { mutableStateOf<List<Tip>>(emptyList()) }
+    var searchResults by remember { mutableStateOf<List<SearchPlaceItem>>(emptyList()) }
+    var searchStatusText by remember { mutableStateOf("输入目的地后点击「搜索」") }
     var destinationName by remember { mutableStateOf("") }
     var statusBanner by remember { mutableStateOf("") }
     var mapInitError by remember { mutableStateOf<String?>(null) }
@@ -117,43 +135,53 @@ fun EmbeddedAmapPanel(
     DisposableEffect(amapNavi) {
         val listener = object : SimpleNaviListener() {
             override fun onCalculateRouteSuccess(routeResult: AMapCalcRouteResult?) {
-                isCalculating = false
-                statusBanner = ""
-                isNavigating = true
-                runCatching { amapNavi?.startNavi(NaviType.GPS) }
-                CastStateHolder.log("高德导航: 算路成功，开始实时导航 -> $destinationName")
+                mainHandler.post {
+                    isCalculating = false
+                    statusBanner = ""
+                    isNavigating = true
+                    runCatching { amapNavi?.startNavi(NaviType.GPS) }
+                    CastStateHolder.log("高德导航: 算路成功，开始实时导航 -> $destinationName")
+                }
             }
 
             override fun onCalculateRouteFailure(routeResult: AMapCalcRouteResult?) {
-                isCalculating = false
-                val code = routeResult?.errorCode ?: -1
-                statusBanner = "算路失败(错误码 $code)，请检查网络/定位"
-                CastStateHolder.log("高德导航: 算路失败 code=$code")
+                mainHandler.post {
+                    isCalculating = false
+                    val code = routeResult?.errorCode ?: -1
+                    statusBanner = "算路失败(错误码 $code)，请检查4G网络或室外定位"
+                    CastStateHolder.log("高德导航: 算路失败 code=$code")
+                }
             }
 
             override fun onNaviInfoUpdate(naviInfo: NaviInfo?) {
                 if (naviInfo == null) return
-                naviHud = LiveNaviHud(
-                    stepRemainMeters = naviInfo.curStepRetainDistance,
-                    nextRoadName = naviInfo.nextRoadName ?: "",
-                    currentRoadName = naviInfo.currentRoadName ?: "",
-                    pathRemainMeters = naviInfo.pathRetainDistance,
-                    pathRemainSeconds = naviInfo.pathRetainTime,
-                    speedKmh = naviInfo.currentSpeed,
-                    voiceText = naviHud.voiceText
-                )
+                mainHandler.post {
+                    naviHud = LiveNaviHud(
+                        stepRemainMeters = naviInfo.curStepRetainDistance,
+                        nextRoadName = naviInfo.nextRoadName ?: "",
+                        currentRoadName = naviInfo.currentRoadName ?: "",
+                        pathRemainMeters = naviInfo.pathRetainDistance,
+                        pathRemainSeconds = naviInfo.pathRetainTime,
+                        speedKmh = naviInfo.currentSpeed,
+                        voiceText = naviHud.voiceText
+                    )
+                }
             }
 
             override fun onGetNavigationText(text: String?) {
                 if (!text.isNullOrBlank()) {
-                    naviHud = naviHud.copy(voiceText = text)
+                    mainHandler.post {
+                        naviHud = naviHud.copy(voiceText = text)
+                    }
                 }
             }
 
             override fun onArriveDestination() {
-                statusBanner = "已到达目的地：$destinationName"
-                isNavigating = false
-                runCatching { amapNavi?.stopNavi() }
+                mainHandler.post {
+                    statusBanner = "已到达目的地：$destinationName"
+                    isNavigating = false
+                    runCatching { amapNavi?.stopNavi() }
+                }
             }
         }
         runCatching { amapNavi?.addAMapNaviListener(listener) }
@@ -163,40 +191,81 @@ fun EmbeddedAmapPanel(
         }
     }
 
-    fun triggerSearch(keyword: String) {
-        if (keyword.isBlank()) {
-            searchTips = emptyList()
+    fun triggerPoiSearch(keyword: String, nearbyOnly: Boolean = false) {
+        val trimmed = keyword.trim()
+        if (trimmed.isEmpty()) {
+            searchResults = emptyList()
+            searchStatusText = "请输入目的地名称"
             return
         }
+        keyboardController?.hide()
+        searchStatusText = "正在搜索「$trimmed」..."
+        searchResults = emptyList()
+
         runCatching {
-            val query = InputtipsQuery(keyword, "")
-            val inputTips = Inputtips(context, query)
-            inputTips.setInputtipsListener { list, rCode ->
-                if (rCode == 1000 && list != null) {
-                    searchTips = list.filter { it.point != null }.take(8)
-                } else {
-                    statusBanner = "搜索异常(码 $rCode)"
-                }
+            val query = PoiSearchV2.Query(trimmed, "", "").apply {
+                pageSize = 12
+                pageNum = 1
             }
-            inputTips.requestInputtipsAsyn()
+            val poiSearch = PoiSearchV2(context, query)
+            if (nearbyOnly && currentLatLng != null) {
+                val cur = currentLatLng!!
+                poiSearch.bound = PoiSearchV2.SearchBound(
+                    LatLonPoint(cur.latitude, cur.longitude),
+                    15000
+                )
+            }
+            poiSearch.setOnPoiSearchListener(object : PoiSearchV2.OnPoiSearchListener {
+                override fun onPoiSearched(result: PoiResultV2?, rCode: Int) {
+                    mainHandler.post {
+                        if (rCode == 1000) {
+                            val items = result?.pois.orEmpty().mapNotNull { poi ->
+                                val pt = poi.latLonPoint ?: return@mapNotNull null
+                                val addr = listOfNotNull(poi.adName, poi.snippet)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" · ")
+                                SearchPlaceItem(
+                                    name = poi.title ?: trimmed,
+                                    address = addr,
+                                    poiId = poi.poiId ?: "",
+                                    lat = pt.latitude,
+                                    lng = pt.longitude
+                                )
+                            }
+                            searchResults = items
+                            searchStatusText = if (items.isEmpty()) {
+                                "未找到「$trimmed」相关地点，请换个关键词"
+                            } else {
+                                "找到 ${items.size} 个地点，点击即可开始导航"
+                            }
+                        } else {
+                            searchStatusText = "搜索失败（高德错误码 $rCode），请检查网络或 Key/SHA1"
+                            CastStateHolder.log("高德POI搜索失败: rCode=$rCode, keyword=$trimmed")
+                        }
+                    }
+                }
+
+                override fun onPoiItemSearched(item: PoiItemV2?, rCode: Int) = Unit
+            })
+            poiSearch.searchPOIAsyn()
         }.onFailure {
-            statusBanner = "搜索初始化失败: ${it.message}"
+            searchStatusText = "搜索调用异常: ${it.message}"
+            CastStateHolder.log("高德POI搜索异常: ${it.message}")
         }
     }
 
-    fun startNavigationTo(tip: Tip) {
-        val pt = tip.point ?: return
+    fun startNavigationTo(place: SearchPlaceItem) {
         val navi = amapNavi ?: run {
             statusBanner = "导航引擎未就绪"
             return
         }
-        destinationName = tip.name ?: "目的地"
+        destinationName = place.name
         showSearch = false
         isCalculating = true
-        statusBanner = "正在规划摩托路线(避开高速)..."
+        statusBanner = "正在规划摩托路线(避开高速) -> ${place.name}..."
 
         val startPoi = currentLatLng?.let { NaviPoi("我的位置", it, "") }
-        val endPoi = NaviPoi(destinationName, LatLng(pt.latitude, pt.longitude), tip.poiID ?: "")
+        val endPoi = NaviPoi(place.name, LatLng(place.lat, place.lng), place.poiId)
         val strategy = runCatching {
             navi.strategyConvert(true, true, false, false, false)
         }.getOrDefault(0)
@@ -207,7 +276,7 @@ fun EmbeddedAmapPanel(
 
         if (!ok) {
             isCalculating = false
-            statusBanner = "发起算路失败，请等待定位成功"
+            statusBanner = "算路未启动，请等待 GPS 定位成功后再试"
         }
     }
 
@@ -352,7 +421,7 @@ fun EmbeddedAmapPanel(
                         .clickable {
                             searchQuery = "加油站"
                             showSearch = true
-                            triggerSearch("加油站")
+                            triggerPoiSearch("加油站", nearbyOnly = true)
                         }
                         .padding(horizontal = 11.dp, vertical = 9.dp)
                 ) {
@@ -559,6 +628,7 @@ fun EmbeddedAmapPanel(
             }
         }
 
+        // ===== 目的地搜索浮层（PoiSearchV2 全量搜索，带“搜索”按钮与状态提示） =====
         if (showSearch) {
             Column(
                 modifier = Modifier
@@ -588,13 +658,14 @@ fun EmbeddedAmapPanel(
                         Spacer(Modifier.width(8.dp))
                         BasicTextField(
                             value = searchQuery,
-                            onValueChange = {
-                                searchQuery = it
-                                triggerSearch(it)
-                            },
+                            onValueChange = { searchQuery = it },
                             singleLine = true,
                             textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
                             cursorBrush = SolidColor(Color(0xFF2FE6A6)),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = { triggerPoiSearch(searchQuery) }
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                             decorationBox = { inner ->
                                 if (searchQuery.isEmpty()) {
@@ -608,27 +679,47 @@ fun EmbeddedAmapPanel(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF1A7BFF))
+                            .clickable { triggerPoiSearch(searchQuery) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Text("搜索", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
                             .background(Color(0xFF253244))
                             .clickable { showSearch = false }
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .padding(horizontal = 10.dp, vertical = 10.dp)
                     ) {
                         Text("取消", color = Color(0xFFD5E1EE), fontSize = 13.sp)
                     }
                 }
 
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
+
+                Text(
+                    text = searchStatusText,
+                    color = if (searchStatusText.contains("失败") || searchStatusText.contains("异常"))
+                        Color(0xFFFFD166) else Color(0xFF8FA3BA),
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+
+                Spacer(Modifier.height(6.dp))
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(searchTips) { tip ->
+                    items(searchResults) { place ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Color(0xFF17202C))
-                                .clickable { startNavigationTo(tip) }
+                                .clickable { startNavigationTo(place) }
                                 .padding(horizontal = 12.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -641,19 +732,16 @@ fun EmbeddedAmapPanel(
                             Spacer(Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = tip.name ?: "",
+                                    text = place.name,
                                     color = Color.White,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                val sub = listOfNotNull(tip.district, tip.address)
-                                    .filter { it.isNotBlank() }
-                                    .joinToString(" · ")
-                                if (sub.isNotBlank()) {
+                                if (place.address.isNotBlank()) {
                                     Text(
-                                        text = sub,
+                                        text = place.address,
                                         color = Color(0xFF8FA3BA),
                                         fontSize = 11.sp,
                                         maxLines = 1,
