@@ -11,8 +11,9 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
 /**
- * Connects to the SYM Husky 150 EasyConn 5GHz AP without claiming NET_CAPABILITY_INTERNET,
- * allowing Android to keep 4G/5G mobile data active for Amap/Baidu Maps and music streaming.
+ * Connects to the SYM Husky 150 EasyConn 5GHz AP without claiming NET_CAPABILITY_INTERNET
+ * and WITHOUT binding the whole process to this offline Wi-Fi, so EasyConn sockets use
+ * `network.socketFactory` while embedded Amap 3D Map / Navi / Search keeps using 4G/5G.
  */
 class HuskyWifiConnector(private val context: Context) {
 
@@ -39,8 +40,7 @@ class HuskyWifiConnector(private val context: Context) {
 
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    CastStateHolder.log("Wi-Fi: 已连接 $ssid，绑定局域网路由")
-                    connectivityManager.bindProcessToNetwork(network)
+                    CastStateHolder.log("Wi-Fi: 已连接 $ssid（双网并行：投屏走 Wi-Fi，高德地图走 4G/5G）")
                     if (cont.isActive) cont.resume(network)
                 }
 
@@ -51,7 +51,6 @@ class HuskyWifiConnector(private val context: Context) {
 
                 override fun onLost(network: Network) {
                     CastStateHolder.log("Wi-Fi: 与 $ssid 的连接已断开")
-                    connectivityManager.bindProcessToNetwork(null)
                 }
             }
 
@@ -68,6 +67,5 @@ class HuskyWifiConnector(private val context: Context) {
             runCatching { connectivityManager.unregisterNetworkCallback(it) }
         }
         activeCallback = null
-        connectivityManager.bindProcessToNetwork(null)
     }
 }
