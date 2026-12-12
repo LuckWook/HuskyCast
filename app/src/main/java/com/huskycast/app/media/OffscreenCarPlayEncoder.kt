@@ -63,9 +63,9 @@ class OffscreenCarPlayEncoder(
 
             drainThread = Thread({ drainLoop(encoder) }, "HuskyCast-OffscreenDrain").apply { start() }
             renderThread = Thread({ renderLoop(surface) }, "HuskyCast-OffscreenRender").apply { start() }
-            CastStateHolder.log("真·息屏直推已启动: ${encodeWidth}x${encodeHeight} @${targetFps}fps（可按电源键锁屏）")
+            CastStateHolder.log("真·息屏直推已启动: ${encodeWidth}x${encodeHeight} @ ${targetFps}fps（可按电源键锁屏）")
         } catch (t: Throwable) {
-            CastStateHolder.log("息屏直推启动失败: ${t.javaClass.simpleName}:${t.message}")
+            CastStateHolder.log("息屏直推启动失败: ${t.javaClass.simpleName}: ${t.message}")
             stop()
         }
     }
