@@ -74,6 +74,8 @@ private fun ensureAmapPrivacy(context: Context) {
         ServiceSettings.updatePrivacyAgree(appCtx, true)
         NaviSetting.updatePrivacyShow(appCtx, true, true)
         NaviSetting.updatePrivacyAgree(appCtx, true)
+    }.onFailure {
+        CastStateHolder.log("高德隐私合规设置异常: ${it.message}")
     }
 }
 
@@ -87,7 +89,6 @@ fun EmbeddedAmapPanel(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // 必须在创建任何高德地图/导航视图前完成隐私合规初始化
     remember { ensureAmapPrivacy(context); true }
 
     var currentLatLng by remember { mutableStateOf<LatLng?>(null) }
@@ -99,6 +100,7 @@ fun EmbeddedAmapPanel(
     var searchTips by remember { mutableStateOf<List<Tip>>(emptyList()) }
     var destinationName by remember { mutableStateOf("") }
     var statusBanner by remember { mutableStateOf("") }
+    var mapInitError by remember { mutableStateOf<String?>(null) }
     var naviHud by remember { mutableStateOf(LiveNaviHud()) }
     var aMapRef by remember { mutableStateOf<AMap?>(null) }
 
@@ -108,18 +110,17 @@ fun EmbeddedAmapPanel(
                 setUseInnerVoice(true, true)
             }
         }.onFailure {
-            CastStateHolder.log("AmapNavi init failed: ${it.message}")
+            CastStateHolder.log("AmapNavi 初始化异常: ${it.javaClass.simpleName}: ${it.message}")
         }.getOrNull()
     }
 
-    // 注册高德导航核心回调
     DisposableEffect(amapNavi) {
         val listener = object : SimpleNaviListener() {
             override fun onCalculateRouteSuccess(routeResult: AMapCalcRouteResult?) {
                 isCalculating = false
                 statusBanner = ""
                 isNavigating = true
-                amapNavi?.startNavi(NaviType.GPS)
+                runCatching { amapNavi?.startNavi(NaviType.GPS) }
                 CastStateHolder.log("高德导航: 算路成功，开始实时导航 -> $destinationName")
             }
 
@@ -152,12 +153,12 @@ fun EmbeddedAmapPanel(
             override fun onArriveDestination() {
                 statusBanner = "已到达目的地：$destinationName"
                 isNavigating = false
-                amapNavi?.stopNavi()
+                runCatching { amapNavi?.stopNavi() }
             }
         }
-        amapNavi?.addAMapNaviListener(listener)
+        runCatching { amapNavi?.addAMapNaviListener(listener) }
         onDispose {
-            amapNavi?.removeAMapNaviListener(listener)
+            runCatching { amapNavi?.removeAMapNaviListener(listener) }
             runCatching { amapNavi?.stopNavi() }
         }
     }
@@ -178,6 +179,8 @@ fun EmbeddedAmapPanel(
                 }
             }
             inputTips.requestInputtipsAsyn()
+        }.onFailure {
+            statusBanner = "搜索初始化失败: ${it.message}"
         }
     }
 
@@ -194,7 +197,6 @@ fun EmbeddedAmapPanel(
 
         val startPoi = currentLatLng?.let { NaviPoi("我的位置", it, "") }
         val endPoi = NaviPoi(destinationName, LatLng(pt.latitude, pt.longitude), tip.poiID ?: "")
-        // 躲避拥堵 = true，不走高速 = true（适合 150cc 踏板）
         val strategy = runCatching {
             navi.strategyConvert(true, true, false, false, false)
         }.getOrDefault(0)
@@ -228,64 +230,88 @@ fun EmbeddedAmapPanel(
             .background(Color(0xFF0E141C))
     ) {
         if (!isNavigating) {
-            // ===== 模式 1：巡航暗夜 3D 地图（TextureMapView，圆角与投屏采集完美兼容） =====
+            // ===== 模式 1：巡航暗夜 3D 地图 =====
             val mapView = remember {
-                TextureMapView(context).apply {
-                    onCreate(null)
-                }
-            }
-            DisposableEffect(lifecycleOwner, mapView) {
-                val observer = LifecycleEventObserver { _, event ->
-                    when (event) {
-                        Lifecycle.Event.ON_RESUME -> mapView.onResume()
-                        Lifecycle.Event.ON_PAUSE -> mapView.onPause()
-                        Lifecycle.Event.ON_DESTROY -> mapView.onDestroy()
-                        else -> Unit
-                    }
-                }
-                lifecycleOwner.lifecycle.addObserver(observer)
-                mapView.onResume()
-                onDispose {
-                    lifecycleOwner.lifecycle.removeObserver(observer)
-                    mapView.onPause()
-                    mapView.onDestroy()
-                }
+                runCatching {
+                    TextureMapView(context).apply { onCreate(null) }
+                }.onFailure {
+                    mapInitError = "${it.javaClass.simpleName}: ${it.message}"
+                    CastStateHolder.log("TextureMapView 初始化失败: ${it.stackTraceToString().take(400)}")
+                }.getOrNull()
             }
 
-            AndroidView(
-                factory = {
-                    mapView.also { mv ->
-                        val aMap = mv.map
-                        aMapRef = aMap
-                        aMap.mapType = AMap.MAP_TYPE_NIGHT
-                        aMap.isTrafficEnabled = true
-                        aMap.showBuildings(true)
-                        aMap.uiSettings.apply {
-                            isZoomControlsEnabled = false
-                            isMyLocationButtonEnabled = false
-                            isCompassEnabled = false
-                            isScaleControlsEnabled = false
-                        }
-                        val locStyle = MyLocationStyle().apply {
-                            myLocationType(MyLocationStyle.LOCATION_TYPE_LOCATION_ROTATE)
-                            interval(2000L)
-                            showMyLocation(true)
-                        }
-                        aMap.myLocationStyle = locStyle
-                        aMap.isMyLocationEnabled = true
-                        aMap.moveCamera(CameraUpdateFactory.zoomTo(16.5f))
-                        aMap.setOnMyLocationChangeListener { loc ->
-                            if (loc != null && (loc.latitude != 0.0 || loc.longitude != 0.0)) {
-                                currentLatLng = LatLng(loc.latitude, loc.longitude)
-                                mapGpsSpeed = (loc.speed * 3.6f).coerceAtLeast(0f)
+            if (mapView != null) {
+                DisposableEffect(lifecycleOwner, mapView) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        runCatching {
+                            when (event) {
+                                Lifecycle.Event.ON_RESUME -> mapView.onResume()
+                                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
+                                Lifecycle.Event.ON_DESTROY -> mapView.onDestroy()
+                                else -> Unit
                             }
                         }
                     }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    runCatching { mapView.onResume() }
+                    onDispose {
+                        lifecycleOwner.lifecycle.removeObserver(observer)
+                        runCatching { mapView.onPause() }
+                        runCatching { mapView.onDestroy() }
+                    }
+                }
 
-            // 顶部悬浮栏：搜索入口 + 附近加油 + FPS
+                AndroidView(
+                    factory = {
+                        mapView.also { mv ->
+                            runCatching {
+                                val aMap = mv.map
+                                aMapRef = aMap
+                                aMap.mapType = AMap.MAP_TYPE_NIGHT
+                                aMap.isTrafficEnabled = true
+                                aMap.showBuildings(true)
+                                aMap.uiSettings.apply {
+                                    isZoomControlsEnabled = false
+                                    isMyLocationButtonEnabled = false
+                                    isCompassEnabled = false
+                                    isScaleControlsEnabled = false
+                                }
+                                val locStyle = MyLocationStyle().apply {
+                                    myLocationType(MyLocationStyle.LOCATION_TYPE_LOCATION_ROTATE)
+                                    interval(2000L)
+                                    showMyLocation(true)
+                                }
+                                aMap.myLocationStyle = locStyle
+                                aMap.isMyLocationEnabled = true
+                                aMap.moveCamera(CameraUpdateFactory.zoomTo(16.5f))
+                                aMap.setOnMyLocationChangeListener { loc ->
+                                    if (loc != null && (loc.latitude != 0.0 || loc.longitude != 0.0)) {
+                                        currentLatLng = LatLng(loc.latitude, loc.longitude)
+                                        mapGpsSpeed = (loc.speed * 3.6f).coerceAtLeast(0f)
+                                    }
+                                }
+                            }.onFailure {
+                                mapInitError = "AMap配置异常: ${it.message}"
+                                CastStateHolder.log("AMap配置异常: ${it.message}")
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(
+                    modifier = Modifier.fillMaxSize().padding(16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "地图初始化异常：${mapInitError ?: "未知错误"}",
+                        color = Color(0xFFFF8A80),
+                        fontSize = 13.sp
+                    )
+                }
+            }
+
+            // 顶部悬浮栏
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -352,7 +378,7 @@ fun EmbeddedAmapPanel(
                 }
             }
 
-            // 右下角：回正定位按钮
+            // 右下角回正定位按钮
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -375,7 +401,7 @@ fun EmbeddedAmapPanel(
                 )
             }
 
-            // 左下角：半透明速度与里程胶囊
+            // 左下角速度与里程胶囊
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -404,43 +430,52 @@ fun EmbeddedAmapPanel(
                 }
             }
         } else {
-            // ===== 模式 2：实时 3D 导航视图（直接嵌在红框内） =====
+            // ===== 模式 2：实时 3D 导航视图 =====
             val naviView = remember {
-                AMapNaviView(context).apply {
-                    onCreate(null)
-                    val opts = viewOptions ?: AMapNaviViewOptions()
-                    opts.setMapStyle(MapStyle.NIGHT, "")
-                    opts.setLayoutVisible(false)
-                    opts.setTrafficLine(true)
-                    opts.setAutoChangeZoom(true)
-                    opts.setNaviArrowVisible(true)
-                    viewOptions = opts
-                }
+                runCatching {
+                    AMapNaviView(context).apply {
+                        onCreate(null)
+                        val opts = viewOptions ?: AMapNaviViewOptions()
+                        opts.setMapStyle(MapStyle.NIGHT, "")
+                        opts.setLayoutVisible(false)
+                        opts.setTrafficLine(true)
+                        opts.setAutoChangeZoom(true)
+                        opts.setNaviArrowVisible(true)
+                        viewOptions = opts
+                    }
+                }.onFailure {
+                    statusBanner = "导航视图初始化失败: ${it.message}"
+                    CastStateHolder.log("AMapNaviView 初始化失败: ${it.message}")
+                }.getOrNull()
             }
-            DisposableEffect(lifecycleOwner, naviView) {
-                val observer = LifecycleEventObserver { _, event ->
-                    when (event) {
-                        Lifecycle.Event.ON_RESUME -> naviView.onResume()
-                        Lifecycle.Event.ON_PAUSE -> naviView.onPause()
-                        Lifecycle.Event.ON_DESTROY -> naviView.onDestroy()
-                        else -> Unit
+
+            if (naviView != null) {
+                DisposableEffect(lifecycleOwner, naviView) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        runCatching {
+                            when (event) {
+                                Lifecycle.Event.ON_RESUME -> naviView.onResume()
+                                Lifecycle.Event.ON_PAUSE -> naviView.onPause()
+                                Lifecycle.Event.ON_DESTROY -> naviView.onDestroy()
+                                else -> Unit
+                            }
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    runCatching { naviView.onResume() }
+                    onDispose {
+                        lifecycleOwner.lifecycle.removeObserver(observer)
+                        runCatching { naviView.onPause() }
+                        runCatching { naviView.onDestroy() }
                     }
                 }
-                lifecycleOwner.lifecycle.addObserver(observer)
-                naviView.onResume()
-                onDispose {
-                    lifecycleOwner.lifecycle.removeObserver(observer)
-                    naviView.onPause()
-                    naviView.onDestroy()
-                }
+
+                AndroidView(
+                    factory = { naviView },
+                    modifier = Modifier.fillMaxSize()
+                )
             }
 
-            AndroidView(
-                factory = { naviView },
-                modifier = Modifier.fillMaxSize()
-            )
-
-            // 顶部 CarPlay 风格导航指引横幅
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -493,7 +528,6 @@ fun EmbeddedAmapPanel(
                 }
             }
 
-            // 左下角实时车速胶囊
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -511,7 +545,6 @@ fun EmbeddedAmapPanel(
             }
         }
 
-        // 状态提示条（算路失败/到达提示）
         if (statusBanner.isNotBlank() && !showSearch) {
             Box(
                 modifier = Modifier
@@ -526,7 +559,6 @@ fun EmbeddedAmapPanel(
             }
         }
 
-        // ===== 目的地搜索浮层（直接在红框内完成，不切出 App） =====
         if (showSearch) {
             Column(
                 modifier = Modifier
