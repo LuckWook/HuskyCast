@@ -34,17 +34,11 @@ class RidedaemonTransport : EasyConnTransport {
 
             val discoveredFromCallback = AtomicReference<Any?>(null)
 
-            val session = when (factory.parameterCount) {
-                0 -> factory.invoke(null)
-                1 -> factory.invoke(null, buildArg(factory.parameterTypes[0], config, discoveredFromCallback))
-                2 -> factory.invoke(
-                    null,
-                    buildArg(factory.parameterTypes[0], config, discoveredFromCallback),
-                    buildArg(factory.parameterTypes[1], config, discoveredFromCallback)
-                )
-                else -> error("Unsupported factory signature: ${factory.name}(${factory.parameterCount})")
-            } ?: error("newMobileSession 返回 null")
+            val args = factory.parameterTypes.map { pType ->
+                buildArg(clazz, pType, config, discoveredFromCallback)
+            }.toTypedArray()
 
+            val session = factory.invoke(null, *args) ?: error("newMobileSession 返回 null")
             sessionObj = session
             val sessionClass = session.javaClass
 
@@ -66,7 +60,7 @@ class RidedaemonTransport : EasyConnTransport {
                 hostObj = discoveredFromCallback.get()
             }
 
-            // 2. setECHost(host) if host was returned
+            // 2. setECHost(host)
             val setHost = sessionClass.methods.firstOrNull {
                 it.name.equals("setECHost", ignoreCase = true)
             }
@@ -89,7 +83,7 @@ class RidedaemonTransport : EasyConnTransport {
                     1 -> if (hostObj != null && start.parameterTypes[0].isAssignableFrom(hostObj.javaClass)) {
                         start.invoke(session, hostObj)
                     }
-                    else -> CastStateHolder.log("start 参数数量不匹配: ${start.parameterCount}")
+                    else -> CastStateHolder.log("start 参数数量: ${start.parameterCount}")
                 }
             }
 
@@ -112,6 +106,7 @@ class RidedaemonTransport : EasyConnTransport {
     }
 
     private fun buildArg(
+        apiClass: Class<*>,
         paramType: Class<*>,
         config: HuskyConfig,
         discoveredRef: AtomicReference<Any?>
@@ -124,7 +119,7 @@ class RidedaemonTransport : EasyConnTransport {
             ) { _, method, args ->
                 val name = method.name
                 val argSummary = args?.joinToString(", ") { it?.toString() ?: "null" } ?: ""
-                if (!name.equals("toString") && !name.equals("hashCode") && !name.equals("equals")) {
+                if (name != "toString" && name != "hashCode" && name != "equals") {
                     CastStateHolder.log("HUD回调 $name($argSummary)")
                     if (name.contains("host", ignoreCase = true) && args != null && args.isNotEmpty()) {
                         discoveredRef.set(args[0])
@@ -138,9 +133,61 @@ class RidedaemonTransport : EasyConnTransport {
                 }
             }
         }
-        // Instantiate Go config struct via default constructor and populate known setters if present
-        val obj = paramType.getDeclaredConstructor().newInstance()
-        for (m in paramType.methods) {
+
+        // 1) Check static factory methods in api.Api that return this config type
+        val factoryMethods = apiClass.methods.filter { it.returnType == paramType }
+        if (factoryMethods.isNotEmpty()) {
+            val chosen = factoryMethods.minByOrNull { it.parameterCount }!!
+            val sig = chosen.parameterTypes.joinToString(",") { it.simpleName }
+            CastStateHolder.log("使用工厂 ${chosen.name}($sig)")
+            val fArgs = mapParams(chosen.parameterTypes, config)
+            val obj = chosen.invoke(null, *fArgs)
+            if (obj != null) {
+                populateConfigSetters(obj, config)
+                return obj
+            }
+        }
+
+        // 2) Check public constructors (skipping gomobile internal single-int refnum ctor if others exist)
+        val ctors = paramType.constructors.toList()
+        val chosenCtor = ctors.firstOrNull { it.parameterCount == 0 }
+            ?: ctors.firstOrNull { !(it.parameterCount == 1 && it.parameterTypes[0] == Int::class.javaPrimitiveType) }
+            ?: ctors.firstOrNull()
+            ?: error("找不到 ${paramType.name} 构造函数")
+
+        val sig = chosenCtor.parameterTypes.joinToString(",") { it.simpleName }
+        CastStateHolder.log("构造 ${paramType.simpleName}($sig)")
+        val cArgs = mapParams(chosenCtor.parameterTypes, config)
+        val obj = chosenCtor.newInstance(*cArgs)
+        populateConfigSetters(obj, config)
+        return obj
+    }
+
+    private fun mapParams(types: Array<Class<*>>, config: HuskyConfig): Array<Any?> {
+        var longIdx = 0
+        return types.map { t ->
+            when (t) {
+                String::class.java -> config.expectedPackageName
+                Boolean::class.javaPrimitiveType, Boolean::class.java -> false
+                Long::class.javaPrimitiveType, Long::class.java -> {
+                    val v = when (longIdx) {
+                        0 -> config.fps.toLong()
+                        1 -> config.width.toLong()
+                        2 -> config.height.toLong()
+                        else -> 0L
+                    }
+                    longIdx++
+                    v
+                }
+                Int::class.javaPrimitiveType, Int::class.java -> config.fps
+                ByteArray::class.java -> ByteArray(0)
+                else -> null
+            }
+        }.toTypedArray()
+    }
+
+    private fun populateConfigSetters(obj: Any, config: HuskyConfig) {
+        for (m in obj.javaClass.methods) {
             if (m.parameterCount != 1) continue
             val p = m.parameterTypes[0]
             try {
@@ -157,7 +204,6 @@ class RidedaemonTransport : EasyConnTransport {
             } catch (_: Throwable) {
             }
         }
-        return obj
     }
 
     override fun pushAvccOrAnnexBFrame(frameBytes: ByteArray, isKeyFrame: Boolean) {
