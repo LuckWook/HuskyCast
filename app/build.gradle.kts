@@ -22,7 +22,22 @@ android {
         }
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val ks = file("${System.getProperty("user.home")}/.android/debug.keystore")
+            if (ks.exists()) {
+                storeFile = ks
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
@@ -58,7 +73,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // 高德官方多合一 SDK（3D 地图 + 导航 + 定位 + POI 搜索，内部无类冲突）
+    // 高德官方多合一 SDK（3D 地图 + 导航 + 定位 + POI 搜索）
     implementation("com.amap.api:navi-3dmap-location-search:10.0.700_3dmap10.0.700_loc6.4.5_sea9.7.2")
 
     // EasyConn / CarbitLink transport library built by GitHub Actions (gomobile bind)
