@@ -68,9 +68,9 @@ class RidedaemonTransport : EasyConnTransport {
                 config.fps.toLong()
             ) ?: error("newMobileConfig 返回 null")
 
-            // 保持与编码器一致的 800x480，不强制覆写 PlainVideoFramingAllowed（使用库默认自动协商）
+            // 与哈士奇 150 仪表协商的精确分辨率 800x352 保持一致
             setConfigLong(mobileConfig, "setPhoneScreenWidth", 800L)
-            setConfigLong(mobileConfig, "setPhoneScreenHeight", 480L)
+            setConfigLong(mobileConfig, "setPhoneScreenHeight", 352L)
             setConfigLong(mobileConfig, "setTargetFPS", config.fps.toLong())
             setConfigLong(mobileConfig, "setDiscoveryTimeoutSec", 10L)
             setConfigLong(mobileConfig, "setDiscoveryTries", 3L)
@@ -84,7 +84,7 @@ class RidedaemonTransport : EasyConnTransport {
             setConfigString(mobileConfig, "setTimeZoneID", TimeZone.getDefault().id)
             setConfigLong(mobileConfig, "setTimeZoneOffsetSeconds", (TimeZone.getDefault().rawOffset / 1000).toLong())
 
-            CastStateHolder.log("MobileConfig 已配置: 800x480@${config.fps}fps, 默认封装+主动心跳")
+            CastStateHolder.log("MobileConfig 已配置: 800x352@${config.fps}fps")
 
             val callbackInterface = Class.forName("api.MobileCallback")
             val callbackProxy = Proxy.newProxyInstance(
@@ -174,12 +174,8 @@ class RidedaemonTransport : EasyConnTransport {
 
     private fun formatPayload(bytes: ByteArray): String {
         if (bytes.isEmpty()) return "bytes[0]"
-        val ascii = bytes.take(48).map { b ->
-            val c = b.toInt() and 0xFF
-            if (c in 32..126) c.toChar() else '.'
-        }.joinToString("")
-        val hex = bytes.take(20).joinToString(" ") { "%02X".format(it) }
-        return "len=${bytes.size} hex=[$hex] txt=[$ascii]"
+        val hex = bytes.take(16).joinToString(" ") { "%02X".format(it) }
+        return "len=${bytes.size} hex=[$hex]"
     }
 
     private fun setConfigLong(target: Any, methodName: String, value: Long) {
