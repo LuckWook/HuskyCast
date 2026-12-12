@@ -55,6 +55,7 @@ import com.huskycast.app.ui.RideDashboardActivity
 class MainActivity : ComponentActivity() {
 
     private var openDashboardAfterGrant = true
+    private var pendingLanBrowserMode = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -64,14 +65,20 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == RESULT_OK && result.data != null) {
-            CastStateHolder.log("=== 开始新一轮投屏连接 ===")
+            val action = if (pendingLanBrowserMode) {
+                CastStateHolder.log("=== 启动局域网浏览器投屏 ===")
+                ProjectionForegroundService.ACTION_START_LAN_BROWSER
+            } else {
+                CastStateHolder.log("=== 开始新一轮哈士奇 150 投屏连接 ===")
+                ProjectionForegroundService.ACTION_START
+            }
             val svcIntent = Intent(this, ProjectionForegroundService::class.java).apply {
-                action = ProjectionForegroundService.ACTION_START
+                this.action = action
                 putExtra(ProjectionForegroundService.EXTRA_RESULT_CODE, result.resultCode)
                 putExtra(ProjectionForegroundService.EXTRA_RESULT_DATA, result.data)
             }
             startForegroundService(svcIntent)
-            if (openDashboardAfterGrant) {
+            if (openDashboardAfterGrant && !pendingLanBrowserMode) {
                 startActivity(Intent(this, RideDashboardActivity::class.java))
             }
         }
@@ -92,12 +99,19 @@ class MainActivity : ComponentActivity() {
             ) {
                 HomeScreen(
                     onStartSplitDashboard = {
+                        pendingLanBrowserMode = false
                         openDashboardAfterGrant = true
                         launchScreenCapture(singleAppChoice = false)
                     },
                     onStartSingleAppMirror = {
+                        pendingLanBrowserMode = false
                         openDashboardAfterGrant = false
                         launchScreenCapture(singleAppChoice = true)
+                    },
+                    onStartLanBrowserMirror = {
+                        pendingLanBrowserMode = true
+                        openDashboardAfterGrant = false
+                        launchScreenCapture(singleAppChoice = false)
                     },
                     onOpenDashboardOnly = {
                         startActivity(Intent(this, RideDashboardActivity::class.java))
@@ -148,6 +162,7 @@ class MainActivity : ComponentActivity() {
     private fun HomeScreen(
         onStartSplitDashboard: () -> Unit,
         onStartSingleAppMirror: () -> Unit,
+        onStartLanBrowserMirror: () -> Unit,
         onOpenDashboardOnly: () -> Unit,
         onStopCast: () -> Unit
     ) {
@@ -161,7 +176,7 @@ class MainActivity : ComponentActivity() {
                 .statusBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
                 text = "HuskyCast",
@@ -211,13 +226,29 @@ class MainActivity : ComponentActivity() {
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .height(52.dp)
             ) {
                 Text(
-                    "一键连接并进入横屏骑行分屏桌面",
+                    "一键连接仪表并进入横屏骑行桌面",
                     color = Color(0xFF07130E),
                     fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
+                    fontSize = 15.sp
+                )
+            }
+
+            Button(
+                onClick = onStartLanBrowserMirror,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B2B40)),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Text(
+                    "局域网浏览器投屏 (电脑/平板测试)",
+                    color = Color(0xFF64B5F6),
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp
                 )
             }
 
@@ -240,7 +271,7 @@ class MainActivity : ComponentActivity() {
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("预览骑行桌面", fontSize = 13.sp)
+                    Text("进入骑行桌面", fontSize = 13.sp)
                 }
             }
 
