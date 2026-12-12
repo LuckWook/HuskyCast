@@ -2,6 +2,7 @@ package com.huskycast.app.transport
 
 import com.huskycast.app.core.CastStateHolder
 import com.huskycast.app.model.HuskyConfig
+import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import java.util.concurrent.atomic.AtomicReference
@@ -19,11 +20,17 @@ class RidedaemonTransport : EasyConnTransport {
     private var stopMethod: Method? = null
     private var annexBConverter: Method? = null
 
-    override fun startSession(config: HuskyConfig): Result<String> {
-        return runCatching {
-            val clazz = Class.forName("api.Api")
-            CastStateHolder.log("hudlib.aar 加载成功，准备创建 MobileSession...")
+    private fun unwrap(t: Throwable): Throwable {
+        var cur: Throwable = t
+        while (cur is InvocationTargetException && cur.targetException != null) {
+            cur = cur.targetException
+        }
+        return cur
+    }
 
+    override fun startSession(config: HuskyConfig): Result<String> {
+        return try {
+            val clazz = Class.forName("api.Api")
             annexBConverter = clazz.methods.firstOrNull {
                 it.name.equals("buildAnnexBAU", ignoreCase = true) && it.parameterCount == 1
             }
@@ -42,6 +49,14 @@ class RidedaemonTransport : EasyConnTransport {
             sessionObj = session
             val sessionClass = session.javaClass
 
+            val sMethods = sessionClass.declaredMethods
+                .filter { !it.name.startsWith("access$") && it.name != "incRefnum" }
+                .joinToString(", ") { m ->
+                    val ps = m.parameterTypes.joinToString("/") { it.simpleName }
+                    "${m.name}($ps)"
+                }
+            CastStateHolder.log("Session方法: $sMethods")
+
             // 1. discoverHost()
             val discover = sessionClass.methods.firstOrNull {
                 it.name.equals("discoverHost", ignoreCase = true) ||
@@ -49,12 +64,13 @@ class RidedaemonTransport : EasyConnTransport {
             }
             var hostObj: Any? = null
             if (discover != null) {
-                CastStateHolder.log("正在通过 mDNS 发现哈士奇 150 仪表...")
+                CastStateHolder.log("调用 ${discover.name}(${discover.parameterCount})...")
                 hostObj = when (discover.parameterCount) {
                     0 -> discover.invoke(session)
-                    1 -> discover.invoke(session, 5000L)
+                    1 -> discover.invoke(session, 8000L)
                     else -> null
                 }
+                CastStateHolder.log("发现结果: $hostObj")
             }
             if (hostObj == null) {
                 hostObj = discoveredFromCallback.get()
@@ -67,7 +83,7 @@ class RidedaemonTransport : EasyConnTransport {
             if (setHost != null && hostObj != null && setHost.parameterCount == 1) {
                 if (setHost.parameterTypes[0].isAssignableFrom(hostObj.javaClass)) {
                     setHost.invoke(session, hostObj)
-                    CastStateHolder.log("已绑定仪表主机: $hostObj")
+                    CastStateHolder.log("已绑定主机: $hostObj")
                 }
             }
 
@@ -77,7 +93,7 @@ class RidedaemonTransport : EasyConnTransport {
                     it.name.equals("start", ignoreCase = true)
             }
             if (start != null) {
-                CastStateHolder.log("正在启动 EasyConn 握手会话...")
+                CastStateHolder.log("启动会话 ${start.name}...")
                 when (start.parameterCount) {
                     0 -> start.invoke(session)
                     1 -> if (hostObj != null && start.parameterTypes[0].isAssignableFrom(hostObj.javaClass)) {
@@ -100,8 +116,13 @@ class RidedaemonTransport : EasyConnTransport {
                     it.name.equals("close", ignoreCase = true)
             }
 
-            CastStateHolder.log("EasyConn 推流通道已就绪 (push=${pushMethod?.name})")
-            hostObj?.toString() ?: "EASYCONN_5G"
+            CastStateHolder.log("推流通道就绪 (push=${pushMethod?.name})")
+            Result.success(hostObj?.toString() ?: "EASYCONN_5G")
+        } catch (t: Throwable) {
+            val real = unwrap(t)
+            val detail = "${real.javaClass.simpleName}:${real.message}"
+            CastStateHolder.log("真实错误: $detail")
+            Result.failure(RuntimeException(detail, real))
         }
     }
 
@@ -120,7 +141,7 @@ class RidedaemonTransport : EasyConnTransport {
                 val name = method.name
                 val argSummary = args?.joinToString(", ") { it?.toString() ?: "null" } ?: ""
                 if (name != "toString" && name != "hashCode" && name != "equals") {
-                    CastStateHolder.log("HUD回调 $name($argSummary)")
+                    CastStateHolder.log("回调 $name($argSummary)")
                     if (name.contains("host", ignoreCase = true) && args != null && args.isNotEmpty()) {
                         discoveredRef.set(args[0])
                     }
@@ -134,12 +155,14 @@ class RidedaemonTransport : EasyConnTransport {
             }
         }
 
-        // 1) Check static factory methods in api.Api that return this config type
+        val getters = paramType.declaredMethods
+            .filter { it.name.startsWith("get") && it.parameterCount == 0 }
+            .joinToString(",") { it.name.removePrefix("get") }
+        CastStateHolder.log("Config字段: $getters")
+
         val factoryMethods = apiClass.methods.filter { it.returnType == paramType }
         if (factoryMethods.isNotEmpty()) {
             val chosen = factoryMethods.minByOrNull { it.parameterCount }!!
-            val sig = chosen.parameterTypes.joinToString(",") { it.simpleName }
-            CastStateHolder.log("使用工厂 ${chosen.name}($sig)")
             val fArgs = mapParams(chosen.parameterTypes, config)
             val obj = chosen.invoke(null, *fArgs)
             if (obj != null) {
@@ -148,15 +171,12 @@ class RidedaemonTransport : EasyConnTransport {
             }
         }
 
-        // 2) Check public constructors (skipping gomobile internal single-int refnum ctor if others exist)
         val ctors = paramType.constructors.toList()
         val chosenCtor = ctors.firstOrNull { it.parameterCount == 0 }
             ?: ctors.firstOrNull { !(it.parameterCount == 1 && it.parameterTypes[0] == Int::class.javaPrimitiveType) }
             ?: ctors.firstOrNull()
             ?: error("找不到 ${paramType.name} 构造函数")
 
-        val sig = chosenCtor.parameterTypes.joinToString(",") { it.simpleName }
-        CastStateHolder.log("构造 ${paramType.simpleName}($sig)")
         val cArgs = mapParams(chosenCtor.parameterTypes, config)
         val obj = chosenCtor.newInstance(*cArgs)
         populateConfigSetters(obj, config)
@@ -172,9 +192,10 @@ class RidedaemonTransport : EasyConnTransport {
                 Long::class.javaPrimitiveType, Long::class.java -> {
                     val v = when (longIdx) {
                         0 -> config.fps.toLong()
-                        1 -> config.width.toLong()
-                        2 -> config.height.toLong()
-                        else -> 0L
+                        1 -> 5000L
+                        2 -> 5000L
+                        3 -> 5000L
+                        else -> 5000L
                     }
                     longIdx++
                     v
@@ -244,5 +265,3 @@ class RidedaemonTransport : EasyConnTransport {
             }
         }
         stopMethod = null
-    }
-}
