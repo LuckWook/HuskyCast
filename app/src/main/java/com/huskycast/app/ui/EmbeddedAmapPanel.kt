@@ -3,6 +3,7 @@ package com.huskycast.app.ui
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -78,6 +79,18 @@ private data class SearchPlaceItem(
     val lng: Double
 )
 
+private enum class NaviVoiceStyle(val sdkMode: Int, val label: String) {
+    DETAIL(2, "详细"),
+    CONCISE(1, "简洁"),
+    MUTE(3, "静音");
+
+    fun next(): NaviVoiceStyle = when (this) {
+        DETAIL -> CONCISE
+        CONCISE -> MUTE
+        MUTE -> DETAIL
+    }
+}
+
 private fun ensureAmapPrivacy(context: Context) {
     val appCtx = context.applicationContext
     runCatching {
@@ -121,15 +134,32 @@ fun EmbeddedAmapPanel(
     var mapInitError by remember { mutableStateOf<String?>(null) }
     var naviHud by remember { mutableStateOf(LiveNaviHud()) }
     var aMapRef by remember { mutableStateOf<AMap?>(null) }
+    var voiceStyle by remember { mutableStateOf(NaviVoiceStyle.DETAIL) }
 
     val amapNavi = remember {
         runCatching {
             AMapNavi.getInstance(context.applicationContext).apply {
                 setUseInnerVoice(true, true)
+                setBroadcastMode(NaviVoiceStyle.DETAIL.sdkMode)
             }
         }.onFailure {
             CastStateHolder.log("AmapNavi 初始化异常: ${it.javaClass.simpleName}: ${it.message}")
         }.getOrNull()
+    }
+
+    fun applyVoiceStyle(style: NaviVoiceStyle) {
+        voiceStyle = style
+        runCatching {
+            amapNavi?.setBroadcastMode(style.sdkMode)
+            if (style == NaviVoiceStyle.MUTE) {
+                amapNavi?.stopSpeak()
+                amapNavi?.setUseInnerVoice(false, true)
+            } else {
+                amapNavi?.setUseInnerVoice(true, true)
+                amapNavi?.startSpeak()
+            }
+        }
+        Toast.makeText(context, "高德语音：${style.label}播报", Toast.LENGTH_SHORT).show()
     }
 
     DisposableEffect(amapNavi) {
@@ -139,7 +169,17 @@ fun EmbeddedAmapPanel(
                     isCalculating = false
                     statusBanner = ""
                     isNavigating = true
-                    runCatching { amapNavi?.startNavi(NaviType.GPS) }
+                    runCatching {
+                        amapNavi?.setBroadcastMode(voiceStyle.sdkMode)
+                        if (voiceStyle == NaviVoiceStyle.MUTE) {
+                            amapNavi?.stopSpeak()
+                            amapNavi?.setUseInnerVoice(false, true)
+                        } else {
+                            amapNavi?.setUseInnerVoice(true, true)
+                            amapNavi?.startSpeak()
+                        }
+                        amapNavi?.startNavi(NaviType.GPS)
+                    }
                     CastStateHolder.log("高德导航: 算路成功，开始实时导航 -> $destinationName")
                 }
             }
@@ -271,6 +311,7 @@ fun EmbeddedAmapPanel(
         }.getOrDefault(0)
 
         val ok = runCatching {
+            navi.setBroadcastMode(voiceStyle.sdkMode)
             navi.calculateDriveRoute(startPoi, endPoi, null, strategy)
         }.getOrDefault(false)
 
@@ -291,6 +332,17 @@ fun EmbeddedAmapPanel(
         isNavigating && naviHud.speedKmh > 0 -> naviHud.speedKmh
         speedKmh > 0.5f -> speedKmh.roundToInt()
         else -> mapGpsSpeed.roundToInt()
+    }
+
+    val voiceIcon = when (voiceStyle) {
+        NaviVoiceStyle.DETAIL -> Icons.Rounded.VolumeUp
+        NaviVoiceStyle.CONCISE -> Icons.Rounded.VolumeDown
+        NaviVoiceStyle.MUTE -> Icons.Rounded.VolumeOff
+    }
+    val voiceTint = when (voiceStyle) {
+        NaviVoiceStyle.DETAIL -> Color(0xFF2FE6A6)
+        NaviVoiceStyle.CONCISE -> Color(0xFF4DA3FF)
+        NaviVoiceStyle.MUTE -> Color(0xFFFF7A85)
     }
 
     Box(
@@ -380,14 +432,14 @@ fun EmbeddedAmapPanel(
                 }
             }
 
-            // 顶部悬浮栏
+            // 顶部悬浮栏：搜索 + 加油 + 播报风格切换 + FPS
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .fillMaxWidth()
                     .padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -395,18 +447,18 @@ fun EmbeddedAmapPanel(
                         .clip(RoundedCornerShape(14.dp))
                         .background(Color(0xD9141C26))
                         .clickable { showSearch = true }
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = null,
                         tint = Color(0xFF4DA3FF),
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (isCalculating) "正在算路..." else "去哪儿？点击高德导航",
+                        text = if (isCalculating) "正在算路..." else "去哪儿？",
                         color = Color(0xFFE5ECF4),
                         fontSize = 13.sp,
                         maxLines = 1,
@@ -423,7 +475,7 @@ fun EmbeddedAmapPanel(
                             showSearch = true
                             triggerPoiSearch("加油站", nearbyOnly = true)
                         }
-                        .padding(horizontal = 11.dp, vertical = 9.dp)
+                        .padding(horizontal = 10.dp, vertical = 9.dp)
                 ) {
                     Text(
                         text = "加油",
@@ -433,14 +485,38 @@ fun EmbeddedAmapPanel(
                     )
                 }
 
+                // 一键切换高德播报风格（详细 / 简洁 / 静音）
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xD9141C26))
+                        .clickable { applyVoiceStyle(voiceStyle.next()) }
+                        .padding(horizontal = 9.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = voiceIcon,
+                        contentDescription = "播报风格",
+                        tint = voiceTint,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = voiceStyle.label,
+                        color = voiceTint,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xCC101720))
-                        .padding(horizontal = 9.dp, vertical = 7.dp)
+                        .padding(horizontal = 8.dp, vertical = 8.dp)
                 ) {
                     Text(
-                        text = "800×352 · $fpsActual FPS",
+                        text = "$fpsActual FPS",
                         color = Color(0xFFAEC0D6),
                         fontSize = 11.sp
                     )
@@ -545,6 +621,7 @@ fun EmbeddedAmapPanel(
                 )
             }
 
+            // 顶部导航指引条 + 播报切换按钮 + 结束按钮
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -552,22 +629,22 @@ fun EmbeddedAmapPanel(
                     .padding(10.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(Color(0xEB0D1D17))
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Navigation,
                     contentDescription = null,
                     tint = Color(0xFF2FE6A6),
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.size(26.dp)
                 )
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = formatMeters(naviHud.stepRemainMeters) +
                             if (naviHud.nextRoadName.isNotBlank()) " 进入 ${naviHud.nextRoadName}" else " 沿当前道路行驶",
                         color = Color.White,
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -580,13 +657,37 @@ fun EmbeddedAmapPanel(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
+                // 导航中一键切换 详细/简洁/静音
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF1A2E27))
+                        .clickable { applyVoiceStyle(voiceStyle.next()) }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = voiceIcon,
+                        contentDescription = "切换播报",
+                        tint = voiceTint,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        text = voiceStyle.label,
+                        color = voiceTint,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .background(Color(0xFF3A1D22))
                         .clickable { stopNavigation() }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .padding(horizontal = 9.dp, vertical = 6.dp)
                 ) {
                     Text(
                         text = "结束",
@@ -628,7 +729,7 @@ fun EmbeddedAmapPanel(
             }
         }
 
-        // ===== 目的地搜索浮层（PoiSearchV2 全量搜索，带“搜索”按钮与状态提示） =====
+        // ===== 目的地搜索浮层 =====
         if (showSearch) {
             Column(
                 modifier = Modifier
