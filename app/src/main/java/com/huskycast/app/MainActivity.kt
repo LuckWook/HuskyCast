@@ -32,6 +32,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -63,6 +64,7 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == RESULT_OK && result.data != null) {
+            CastStateHolder.log("=== 开始新一轮投屏连接 ===")
             val svcIntent = Intent(this, ProjectionForegroundService::class.java).apply {
                 action = ProjectionForegroundService.ACTION_START
                 putExtra(ProjectionForegroundService.EXTRA_RESULT_CODE, result.resultCode)
@@ -77,6 +79,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CastStateHolder.init(applicationContext)
         requestRuntimePermissions()
 
         setContent {
@@ -114,8 +117,10 @@ class MainActivity : ComponentActivity() {
     private fun requestRuntimePermissions() {
         val perms = buildList {
             add(Manifest.permission.ACCESS_FINE_LOCATION)
-            add(Manifest.permission.BLUETOOTH_CONNECT)
-            add(Manifest.permission.BLUETOOTH_SCAN)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(Manifest.permission.BLUETOOTH_CONNECT)
+                add(Manifest.permission.BLUETOOTH_SCAN)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
                 add(Manifest.permission.NEARBY_WIFI_DEVICES)
@@ -170,6 +175,7 @@ class MainActivity : ComponentActivity() {
                 fontSize = 13.sp
             )
 
+            // Status card
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF151A21)),
                 shape = RoundedCornerShape(16.dp),
@@ -195,6 +201,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // Primary action buttons
             Button(
                 onClick = {
                     HuskyPrefs.save(this@MainActivity, config)
@@ -247,6 +254,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // Husky 150 preset card
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF151A21)),
                 shape = RoundedCornerShape(16.dp),
@@ -292,9 +300,18 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
-                        Text("诊断日志", color = Color(0xFF9BA7B4), fontSize = 12.sp)
-                        Spacer(Modifier.height(6.dp))
-                        status.recentLogs.takeLast(12).forEach { line ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("诊断日志（黑匣子持久化）", color = Color(0xFF9BA7B4), fontSize = 12.sp)
+                            TextButton(onClick = { CastStateHolder.clearLogs() }) {
+                                Text("清空", color = Color(0xFF00E5A0), fontSize = 11.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        status.recentLogs.takeLast(25).forEach { line ->
                             Text(line, color = Color(0xFFCED6E0), fontSize = 11.sp)
                         }
                     }
