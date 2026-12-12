@@ -2,6 +2,7 @@ package com.huskycast.app.ui
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
@@ -12,6 +13,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -33,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.LocalGasStation
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MusicNote
@@ -40,9 +43,16 @@ import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RoundaboutRight
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Straight
+import androidx.compose.material.icons.filled.TurnLeft
+import androidx.compose.material.icons.filled.TurnRight
+import androidx.compose.material.icons.filled.TurnSlightLeft
+import androidx.compose.material.icons.filled.TurnSlightRight
+import androidx.compose.material.icons.filled.UTurnLeft
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -64,8 +74,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,6 +86,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.huskycast.app.core.CastStateHolder
+import com.huskycast.app.core.CastStatus
 import com.huskycast.app.core.ConnectionState
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -173,6 +186,17 @@ class RideDashboardActivity : ComponentActivity() {
         }
     }
 
+    private fun turnIconFor(turnType: String): ImageVector = when (turnType) {
+        "LEFT" -> Icons.Default.TurnLeft
+        "RIGHT" -> Icons.Default.TurnRight
+        "SLIGHT_LEFT" -> Icons.Default.TurnSlightLeft
+        "SLIGHT_RIGHT" -> Icons.Default.TurnSlightRight
+        "UTURN" -> Icons.Default.UTurnLeft
+        "ROUNDABOUT" -> Icons.Default.RoundaboutRight
+        "ARRIVE" -> Icons.Default.Flag
+        else -> Icons.Default.Straight
+    }
+
     @Composable
     private fun CarWithinStyleScreen() {
         val status by CastStateHolder.status.collectAsState()
@@ -180,15 +204,15 @@ class RideDashboardActivity : ComponentActivity() {
         var showAppGrid by remember { mutableStateOf(false) }
         var clockText by remember { mutableStateOf("00:00") }
         var batteryPct by remember { mutableIntStateOf(getBatteryPercent()) }
-        var hasMediaPerm by remember { mutableStateOf(isNotificationListenerEnabled()) }
+        var hasSyncPerm by remember { mutableStateOf(isNotificationListenerEnabled()) }
 
         LaunchedEffect(Unit) {
             val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
             while (true) {
                 clockText = fmt.format(Date())
                 batteryPct = getBatteryPercent()
-                hasMediaPerm = isNotificationListenerEnabled()
-                delay(4000)
+                hasSyncPerm = isNotificationListenerEnabled()
+                delay(3000)
             }
         }
 
@@ -307,17 +331,9 @@ class RideDashboardActivity : ComponentActivity() {
                     )
                 } else {
                     CarPlaySplitDashboard(
-                        isStreaming = status.state == ConnectionState.STREAMING,
-                        fps = status.fpsActual,
-                        framesSent = status.framesSent,
-                        speedKmh = status.speedKmh,
-                        tripKm = status.tripDistanceKm,
-                        statusMsg = status.message,
-                        mediaTitle = status.mediaTitle,
-                        mediaArtist = status.mediaArtist,
-                        isMediaPlaying = status.isMediaPlaying,
-                        hasMediaPerm = hasMediaPerm,
-                        onRequestMediaPerm = { openNotificationListenerSettings() },
+                        status = status,
+                        hasSyncPerm = hasSyncPerm,
+                        onRequestSyncPerm = { openNotificationListenerSettings() },
                         onEnterPocketMode = {
                             pocketMode = true
                             setPocketDimMode(true)
@@ -327,7 +343,7 @@ class RideDashboardActivity : ComponentActivity() {
                 }
             }
 
-            // 透明防误触层：只把手机背光降到 1% 并拦截误触，绝不覆盖黑屏，车机仪表始终高亮显示！
+            // 透明防误触层：只把手机背光降到 1% 并拦截误触，车机仪表始终高亮显示
             if (pocketMode) {
                 Box(
                     modifier = Modifier
@@ -350,7 +366,7 @@ class RideDashboardActivity : ComponentActivity() {
                         modifier = Modifier.padding(bottom = 8.dp)
                     ) {
                         Text(
-                            text = "省电防误触已锁定（仪表保持高亮）· 双击任意处解锁",
+                            text = "省电防误触已锁定（仪表保持高亮）· 双击解锁",
                             color = Color(0xFF00E5A0),
                             fontSize = 11.sp,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
@@ -383,29 +399,28 @@ class RideDashboardActivity : ComponentActivity() {
 
     @Composable
     private fun CarPlaySplitDashboard(
-        isStreaming: Boolean,
-        fps: Int,
-        framesSent: Long,
-        speedKmh: Float,
-        tripKm: Float,
-        statusMsg: String,
-        mediaTitle: String,
-        mediaArtist: String,
-        isMediaPlaying: Boolean,
-        hasMediaPerm: Boolean,
-        onRequestMediaPerm: () -> Unit,
+        status: CastStatus,
+        hasSyncPerm: Boolean,
+        onRequestSyncPerm: () -> Unit,
         onEnterPocketMode: () -> Unit,
         onBackToSettings: () -> Unit
     ) {
+        val isStreaming = status.state == ConnectionState.STREAMING
+
         Row(
             modifier = Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // 左侧 56%：导航 & 骑行车速主卡片
+            // 左侧 56%：高德实时导航 HUD（导航中） / 骑行车速表（空闲时）
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xE6141B25)),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (status.navActive) Color(0xFF0E1D2F) else Color(0xE6141B25)
+                ),
                 shape = RoundedCornerShape(22.dp),
-                border = BorderStroke(1.dp, Color(0xFF233042)),
+                border = BorderStroke(
+                    1.dp,
+                    if (status.navActive) Color(0xFF2563EB) else Color(0xFF233042)
+                ),
                 modifier = Modifier
                     .weight(0.56f)
                     .fillMaxHeight()
@@ -416,6 +431,7 @@ class RideDashboardActivity : ComponentActivity() {
                         .padding(16.dp),
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
+                    // 顶部栏
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -429,11 +445,11 @@ class RideDashboardActivity : ComponentActivity() {
                                 modifier = Modifier
                                     .size(8.dp)
                                     .clip(CircleShape)
-                                    .background(if (isStreaming) Color(0xFF00E5A0) else Color(0xFFFFB74D))
+                                    .background(if (status.navActive) Color(0xFF38BDF8) else Color(0xFF00E5A0))
                             )
                             Text(
-                                text = "SYM HUSKY 150",
-                                color = Color(0xFF00E5A0),
+                                text = if (status.navActive) "高德实时导航" else "SYM HUSKY 150",
+                                color = if (status.navActive) Color(0xFF38BDF8) else Color(0xFF00E5A0),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -443,7 +459,13 @@ class RideDashboardActivity : ComponentActivity() {
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Text(
-                                text = if (isStreaming) "800×352 · $fps FPS" else "等待连接",
+                                text = if (status.navActive) {
+                                    String.format(Locale.US, "%02.0f km/h · %d FPS", status.speedKmh, status.fpsActual)
+                                } else if (isStreaming) {
+                                    "800×352 · ${status.fpsActual} FPS"
+                                } else {
+                                    "等待连接"
+                                },
                                 color = Color(0xFFB5C3D4),
                                 fontSize = 11.sp,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -451,52 +473,112 @@ class RideDashboardActivity : ComponentActivity() {
                         }
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = String.format(Locale.US, "%02.0f", speedKmh),
-                            color = Color.White,
-                            fontSize = 68.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Column(modifier = Modifier.padding(bottom = 12.dp)) {
-                            Text("km/h", color = Color(0xFF8D9BAE), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    // 中部核心显示区：导航激活时显示大号转向箭头 + 距离路名，否则显示大字时速
+                    if (status.navActive) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { launchExternalApp("com.autonavi.minimap") },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(74.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(
+                                        Brush.linearGradient(
+                                            listOf(Color(0xFF2563EB), Color(0xFF0284C7))
+                                        )
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = turnIconFor(status.navTurnType),
+                                    contentDescription = "转向指引",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(48.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = status.navPrimaryText,
+                                    color = Color.White,
+                                    fontSize = 22.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = status.navSecondaryText,
+                                    color = Color(0xFF93C5FD),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             Text(
-                                text = String.format(Locale.US, "本次 %.1f km", tripKm),
-                                color = Color(0xFF00E5A0),
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold
+                                text = String.format(Locale.US, "%02.0f", status.speedKmh),
+                                color = Color.White,
+                                fontSize = 68.sp,
+                                fontWeight = FontWeight.ExtraBold
                             )
+                            Column(modifier = Modifier.padding(bottom = 12.dp)) {
+                                Text("km/h", color = Color(0xFF8D9BAE), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    text = String.format(Locale.US, "本次 %.1f km", status.tripDistanceKm),
+                                    color = Color(0xFF00E5A0),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
 
+                    // 底部快捷操作
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         QuickPillButton(
-                            label = "高德导航",
+                            label = if (status.navActive) "切到高德地图" else "开启高德导航",
                             bgColor = Color(0xFF1976F3),
                             textColor = Color.White,
-                            modifier = Modifier.weight(1.2f),
+                            modifier = Modifier.weight(1.25f),
                             onClick = { launchExternalApp("com.autonavi.minimap") }
                         )
                         QuickPillButton(
                             label = "附近加油",
                             bgColor = Color(0xFF1F2B3A),
                             textColor = Color(0xFF00E5A0),
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(0.95f),
                             onClick = { launchAmapNearbyGas() }
                         )
-                        QuickPillButton(
-                            label = "百度地图",
-                            bgColor = Color(0xFF1F2B3A),
-                            textColor = Color.White,
-                            modifier = Modifier.weight(1f),
-                            onClick = { launchExternalApp("com.baidu.BaiduMap") }
-                        )
+                        if (!hasSyncPerm) {
+                            QuickPillButton(
+                                label = "授权同步",
+                                bgColor = Color(0xFF332610),
+                                textColor = Color(0xFFFFB74D),
+                                modifier = Modifier.weight(0.95f),
+                                onClick = onRequestSyncPerm
+                            )
+                        } else {
+                            QuickPillButton(
+                                label = "百度地图",
+                                bgColor = Color(0xFF1F2B3A),
+                                textColor = Color.White,
+                                modifier = Modifier.weight(0.95f),
+                                onClick = { launchExternalApp("com.baidu.BaiduMap") }
+                            )
+                        }
                     }
                 }
             }
@@ -508,19 +590,19 @@ class RideDashboardActivity : ComponentActivity() {
                     .fillMaxHeight(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // 右上卡：投屏链路与超低亮防误触按钮
+                // 右上卡：投屏链路与超低亮防误触
                 Card(
                     colors = CardDefaults.cardColors(containerColor = Color(0xE6141B25)),
                     shape = RoundedCornerShape(22.dp),
                     border = BorderStroke(1.dp, Color(0xFF233042)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(0.45f)
+                        .weight(0.44f)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -535,7 +617,7 @@ class RideDashboardActivity : ComponentActivity() {
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = statusMsg,
+                                text = status.message,
                                 color = Color.White,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -543,7 +625,7 @@ class RideDashboardActivity : ComponentActivity() {
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "已推流 $framesSent 帧",
+                                text = "已推流 ${status.framesSent} 帧",
                                 color = Color(0xFF00E5A0),
                                 fontSize = 11.sp
                             )
@@ -574,19 +656,19 @@ class RideDashboardActivity : ComponentActivity() {
                     }
                 }
 
-                // 右下卡：CarPlay 实时歌名音乐卡片
+                // 右下卡：CarPlay 实时专辑封面 + 歌名音乐卡片
                 Card(
                     colors = CardDefaults.cardColors(containerColor = Color(0xE6141B25)),
                     shape = RoundedCornerShape(22.dp),
                     border = BorderStroke(1.dp, Color(0xFF233042)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(0.55f)
+                        .weight(0.56f)
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(
@@ -594,27 +676,17 @@ class RideDashboardActivity : ComponentActivity() {
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(Color(0xFF00F0A8), Color(0xFF00996D))
-                                        )
-                                    )
-                                    .clickable { launchExternalApp("com.luna.music") },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Default.MusicNote, null, tint = Color(0xFF061611), modifier = Modifier.size(20.dp))
-                            }
+                            AlbumArtBadge(
+                                bitmap = status.mediaArt,
+                                onClick = { launchExternalApp("com.luna.music") }
+                            )
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clickable { launchExternalApp("com.luna.music") }
                             ) {
                                 Text(
-                                    text = mediaTitle,
+                                    text = status.mediaTitle,
                                     color = Color.White,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
@@ -622,21 +694,21 @@ class RideDashboardActivity : ComponentActivity() {
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = mediaArtist,
+                                    text = status.mediaArtist,
                                     color = Color(0xFF8D9BAE),
                                     fontSize = 11.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            if (!hasMediaPerm) {
+                            if (!hasSyncPerm) {
                                 Surface(
                                     color = Color(0xFF1F2B3A),
                                     shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.clickable(onClick = onRequestMediaPerm)
+                                    modifier = Modifier.clickable(onClick = onRequestSyncPerm)
                                 ) {
                                     Text(
-                                        text = "同步歌名",
+                                        text = "授权同步",
                                         color = Color(0xFF00E5A0),
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -663,7 +735,7 @@ class RideDashboardActivity : ComponentActivity() {
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = if (isMediaPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    imageVector = if (status.isMediaPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                     contentDescription = "播放暂停",
                                     tint = Color(0xFF0A0D12),
                                     modifier = Modifier.size(26.dp)
@@ -675,6 +747,36 @@ class RideDashboardActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    @Composable
+    private fun AlbumArtBadge(bitmap: Bitmap?, onClick: () -> Unit) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = "专辑封面",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onClick)
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF00F0A8), Color(0xFF00996D))
+                        )
+                    )
+                    .clickable(onClick = onClick),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.MusicNote, null, tint = Color(0xFF061611), modifier = Modifier.size(22.dp))
             }
         }
     }
