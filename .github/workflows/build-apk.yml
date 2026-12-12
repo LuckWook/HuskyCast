@@ -42,7 +42,7 @@ jobs:
           git clone --depth 1 https://github.com/vincenzobpt/ridedaemon-lib /tmp/ridedaemon-lib
           cd /tmp/ridedaemon-lib
           mkdir -p "$GITHUB_WORKSPACE/app/libs"
-          gomobile bind -target=android -androidapi 31 -o "$GITHUB_WORKSPACE/app/libs/hudlib.aar" ./hud/api
+          gomobile bind -target=android/arm64 -androidapi 31 -o "$GITHUB_WORKSPACE/app/libs/hudlib.aar" ./hud/api
           ls -lh "$GITHUB_WORKSPACE/app/libs/hudlib.aar"
 
       - name: Setup Gradle
