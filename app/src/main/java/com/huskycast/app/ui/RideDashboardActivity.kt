@@ -68,10 +68,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * Forced-landscape CarPlay/CarWithin-inspired split-screen motorcycle dashboard
- * designed for the wide TFT area of the 2022 SYM Husky 150.
- */
 class RideDashboardActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -102,7 +98,8 @@ class RideDashboardActivity : ComponentActivity() {
 
     private fun setPocketBlackout(enabled: Boolean) {
         val lp = window.attributes
-        lp.screenBrightness = if (enabled) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        lp.screenBrightness =
+            if (enabled) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         window.attributes = lp
     }
 
@@ -183,14 +180,25 @@ class RideDashboardActivity : ComponentActivity() {
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         IconButton(onClick = { launchExternalApp("com.autonavi.minimap") }) {
-                            Icon(Icons.Default.Navigation, contentDescription = "高德地图", tint = Color(0xFF4FC3F7))
+                            Icon(
+                                Icons.Default.Navigation,
+                                contentDescription = "高德地图",
+                                tint = Color(0xFF4FC3F7)
+                            )
                         }
                         IconButton(onClick = { launchExternalApp("com.baidu.BaiduMap") }) {
-                            Icon(Icons.Default.Map, contentDescription = "百度地图", tint = Color(0xFF81C784))
+                            Icon(
+                                Icons.Default.Map,
+                                contentDescription = "百度地图",
+                                tint = Color(0xFF81C784)
+                            )
                         }
                         IconButton(onClick = { launchExternalApp("com.luna.music") }) {
-                            Icon(Icons.Default.MusicNote, contentDescription = "汽水音乐", tint = Color(0xFF00E5A0))
-                        }
+                            Icon(
+                                Icons.Default.MusicNote,
+                                contentDescription = "汽水音乐",
+                                tint = Color(0xFF00E5A0)
+                            )
                         }
                     }
 
@@ -201,15 +209,23 @@ class RideDashboardActivity : ComponentActivity() {
                                 setPocketBlackout(true)
                             }
                         ) {
-                            Icon(Icons.Default.DarkMode, contentDescription = "全黑防误触", tint = Color(0xFF00E5A0))
+                            Icon(
+                                Icons.Default.DarkMode,
+                                contentDescription = "全黑防误触",
+                                tint = Color(0xFF00E5A0)
+                            )
                         }
                         IconButton(onClick = { finish() }) {
-                            Icon(Icons.Default.Home, contentDescription = "返回设置", tint = Color(0xFF9BA7B4))
+                            Icon(
+                                Icons.Default.Home,
+                                contentDescription = "返回设置",
+                                tint = Color(0xFF9BA7B4)
+                            )
                         }
                     }
                 }
 
-                // 2. Center Primary Navigation & Ride Telemetry Card (~62% width)
+                // 2. Center Primary Navigation & Ride Telemetry Card
                 Card(
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF141A22)),
                     shape = RoundedCornerShape(20.dp),
@@ -254,7 +270,11 @@ class RideDashboardActivity : ComponentActivity() {
                             Column(modifier = Modifier.padding(bottom = 14.dp)) {
                                 Text("km/h (GPS)", color = Color(0xFF9BA7B4), fontSize = 14.sp)
                                 Text(
-                                    text = String.format(Locale.US, "本次 %.1f km", status.tripDistanceKm),
+                                    text = String.format(
+                                        Locale.US,
+                                        "本次 %.1f km",
+                                        status.tripDistanceKm
+                                    ),
                                     color = Color(0xFF00E5A0),
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Medium
@@ -268,25 +288,41 @@ class RideDashboardActivity : ComponentActivity() {
                         ) {
                             Button(
                                 onClick = { launchExternalApp("com.autonavi.minimap") },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5A0)),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF00E5A0)
+                                ),
                                 shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.weight(1f).height(48.dp)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
                             ) {
-                                Text("启动高德导航", color = Color(0xFF07130E), fontWeight = FontWeight.Bold)
+                                Text(
+                                    "启动高德导航",
+                                    color = Color(0xFF07130E),
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                             Button(
                                 onClick = { launchExternalApp("com.baidu.BaiduMap") },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF233040)),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF233040)
+                                ),
                                 shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.weight(1f).height(48.dp)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
                             ) {
-                                Text("启动百度导航", color = Color.White, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "启动百度导航",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
                     }
                 }
 
-                // 3. Right Column: Media Control + Connection Status (~38% width)
+                // 3. Right Column: Media Control + Connection Status
                 Column(
                     modifier = Modifier
                         .weight(0.38f)
@@ -306,27 +342,48 @@ class RideDashboardActivity : ComponentActivity() {
                                 .padding(16.dp),
                             verticalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("音乐播放控制", color = Color(0xFF9BA7B4), fontSize = 13.sp)
+                            Text("汽水音乐控制", color = Color(0xFF9BA7B4), fontSize = 13.sp)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceEvenly,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                IconButton(onClick = { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }) {
-                                    Icon(Icons.Default.SkipPrevious, "上一曲", tint = Color.White, modifier = Modifier.size(32.dp))
+                                IconButton(
+                                    onClick = { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS) }
+                                ) {
+                                    Icon(
+                                        Icons.Default.SkipPrevious,
+                                        "上一曲",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(32.dp)
+                                    )
                                 }
                                 Box(
                                     modifier = Modifier
                                         .size(52.dp)
                                         .clip(CircleShape)
                                         .background(Color(0xFF00E5A0))
-                                        .clickable { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) },
+                                        .clickable {
+                                            sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                                        },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(Icons.Default.PlayArrow, "播放/暂停", tint = Color(0xFF07130E), modifier = Modifier.size(30.dp))
+                                    Icon(
+                                        Icons.Default.PlayArrow,
+                                        "播放/暂停",
+                                        tint = Color(0xFF07130E),
+                                        modifier = Modifier.size(30.dp)
+                                    )
                                 }
-                                IconButton(onClick = { sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) }) {
-                                    Icon(Icons.Default.SkipNext, "下一曲", tint = Color.White, modifier = Modifier.size(32.dp))
+                                IconButton(
+                                    onClick = { sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) }
+                                ) {
+                                    Icon(
+                                        Icons.Default.SkipNext,
+                                        "下一曲",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(32.dp)
+                                    )
                                 }
                             }
                         }
@@ -362,7 +419,6 @@ class RideDashboardActivity : ComponentActivity() {
                 }
             }
 
-            // Pocket Blackout anti-touch overlay (double-tap anywhere to unlock)
             if (pocketMode) {
                 Box(
                     modifier = Modifier
