@@ -11,6 +11,7 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.BatteryManager
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -59,7 +60,8 @@ private data class ActiveMediaUi(
     val artist: String = "打开汽水音乐即可同步",
     val isPlaying: Boolean = false,
     val artwork: Bitmap? = null,
-    val controller: MediaController? = null
+    val controller: MediaController? = null,
+    val needsPermission: Boolean = false
 )
 
 class RideDashboardActivity : ComponentActivity() {
@@ -86,7 +88,6 @@ class RideDashboardActivity : ComponentActivity() {
             )
         }
 
-        // 必须在 setContent 之后延迟隐藏系统栏，避免 HyperOS / Android 14+ 启动闪退
         window.decorView.post {
             runCatching { hideSystemBars() }
         }
@@ -226,7 +227,7 @@ private fun RideDashboardScreen(
                 }
             }
 
-            // ===== 2. 主内容区：分屏模式 或 应用宫格模式 =====
+            // ===== 2. 主内容区 =====
             if (showAppGrid) {
                 CarPlayAppGrid(
                     onBackToSplit = { showAppGrid = false },
@@ -242,7 +243,7 @@ private fun RideDashboardScreen(
                         .fillMaxHeight(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // ===== 左侧 56%：内嵌高德 3D 地图 + 实时导航（红框区域） =====
+                    // 左侧 56%：内嵌高德 3D 地图 + 实时导航
                     EmbeddedAmapPanel(
                         speedKmh = status.speedKmh,
                         tripDistanceKm = status.tripDistanceKm,
@@ -253,7 +254,7 @@ private fun RideDashboardScreen(
                             .border(1.dp, Color(0xFF233042), RoundedCornerShape(22.dp))
                     )
 
-                    // ===== 右侧 44%：上下双卡片（投屏状态 + 汽水音乐） =====
+                    // 右侧 44%：投屏状态 + 汽水音乐
                     Column(
                         modifier = Modifier
                             .weight(0.44f)
@@ -339,7 +340,7 @@ private fun RideDashboardScreen(
                             }
                         }
 
-                        // 右下：汽水音乐实时封面 + 切歌控制卡片
+                        // 右下：汽水音乐实时封面 + 切歌控制（缺权限时点击直达通知使用权）
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -347,6 +348,9 @@ private fun RideDashboardScreen(
                                 .clip(RoundedCornerShape(22.dp))
                                 .background(Color(0xFF111924))
                                 .border(1.dp, Color(0xFF233042), RoundedCornerShape(22.dp))
+                                .clickable(enabled = mediaUi.needsPermission) {
+                                    openNotificationListenerSettings(context)
+                                }
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -373,7 +377,7 @@ private fun RideDashboardScreen(
                                         Icon(
                                             imageVector = Icons.Rounded.MusicNote,
                                             contentDescription = null,
-                                            tint = Color(0xFF2FE6A6),
+                                            tint = if (mediaUi.needsPermission) Color(0xFFFFD166) else Color(0xFF2FE6A6),
                                             modifier = Modifier.size(28.dp)
                                         )
                                     }
@@ -384,8 +388,8 @@ private fun RideDashboardScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = mediaUi.title,
-                                        color = Color.White,
-                                        fontSize = 17.sp,
+                                        color = if (mediaUi.needsPermission) Color(0xFFFFD166) else Color.White,
+                                        fontSize = 16.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -394,7 +398,7 @@ private fun RideDashboardScreen(
                                     Text(
                                         text = mediaUi.artist,
                                         color = Color(0xFF93A6BC),
-                                        fontSize = 13.sp,
+                                        fontSize = 12.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -411,7 +415,11 @@ private fun RideDashboardScreen(
                                         .size(44.dp)
                                         .clip(CircleShape)
                                         .clickable {
-                                            mediaUi.controller?.transportControls?.skipToPrevious()
+                                            if (mediaUi.needsPermission) {
+                                                openNotificationListenerSettings(context)
+                                            } else {
+                                                mediaUi.controller?.transportControls?.skipToPrevious()
+                                            }
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -429,11 +437,15 @@ private fun RideDashboardScreen(
                                         .clip(CircleShape)
                                         .background(Color.White)
                                         .clickable {
-                                            val ctrl = mediaUi.controller?.transportControls
-                                            if (ctrl != null) {
-                                                if (mediaUi.isPlaying) ctrl.pause() else ctrl.play()
+                                            if (mediaUi.needsPermission) {
+                                                openNotificationListenerSettings(context)
                                             } else {
-                                                launchExternalApp(context, "com.luna.music", "汽水音乐")
+                                                val ctrl = mediaUi.controller?.transportControls
+                                                if (ctrl != null) {
+                                                    if (mediaUi.isPlaying) ctrl.pause() else ctrl.play()
+                                                } else {
+                                                    launchExternalApp(context, "com.luna.music", "汽水音乐")
+                                                }
                                             }
                                         },
                                     contentAlignment = Alignment.Center
@@ -451,7 +463,11 @@ private fun RideDashboardScreen(
                                         .size(44.dp)
                                         .clip(CircleShape)
                                         .clickable {
-                                            mediaUi.controller?.transportControls?.skipToNext()
+                                            if (mediaUi.needsPermission) {
+                                                openNotificationListenerSettings(context)
+                                            } else {
+                                                mediaUi.controller?.transportControls?.skipToNext()
+                                            }
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -591,7 +607,29 @@ private fun readBatteryPercent(context: Context): Int {
     return if (level >= 0 && scale > 0) (level * 100) / scale else 100
 }
 
+private fun isNotificationListenerEnabled(context: Context): Boolean {
+    val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
+    return !flat.isNullOrEmpty() && flat.contains(context.packageName)
+}
+
+private fun openNotificationListenerSettings(context: Context) {
+    runCatching {
+        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        })
+    }.onFailure {
+        Toast.makeText(context, "请在系统设置中开启 HuskyCast 通知使用权", Toast.LENGTH_LONG).show()
+    }
+}
+
 private fun readActiveMedia(context: Context): ActiveMediaUi {
+    if (!isNotificationListenerEnabled(context)) {
+        return ActiveMediaUi(
+            title = "点此开启通知使用权",
+            artist = "重装后需重新授权以同步汽水音乐",
+            needsPermission = true
+        )
+    }
     return runCatching {
         val manager = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
         val component = ComponentName(context, HuskyMediaListenerService::class.java)
