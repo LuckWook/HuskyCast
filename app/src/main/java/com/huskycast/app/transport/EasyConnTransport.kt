@@ -50,17 +50,14 @@ class RidedaemonTransport : EasyConnTransport {
             pushedFrames.set(0L)
             pushErrors.set(0)
 
-            // 1. Android 原生 NsdManager 发现仪表
             val dash = discoverDashViaNsd(context, config.expectedPackageName)
             CastStateHolder.log("NSD发现仪表: ${dash.hostName} @ ${dash.ip}:${dash.port}")
 
-            // 2. 加载 hudlib.aar 并创建 MobileConfig
             val apiClass = Class.forName("api.Api")
             val newCfg = apiClass.methods.firstOrNull {
                 it.name == "newMobileConfig" && it.parameterCount == 6
             } ?: error("未找到 Api.newMobileConfig(6)")
 
-            // 先用安全默认值构造，再用明确 setter 逐项覆盖所有关键参数
             val mobileConfig = newCfg.invoke(
                 null,
                 byteArrayOf(),
@@ -71,15 +68,15 @@ class RidedaemonTransport : EasyConnTransport {
                 config.fps.toLong()
             ) ?: error("newMobileConfig 返回 null")
 
-            setConfigLong(mobileConfig, "setPhoneScreenWidth", config.width.toLong())
-            setConfigLong(mobileConfig, "setPhoneScreenHeight", config.height.toLong())
+            // 保持与编码器一致的 800x480，不强制覆写 PlainVideoFramingAllowed（使用库默认自动协商）
+            setConfigLong(mobileConfig, "setPhoneScreenWidth", 800L)
+            setConfigLong(mobileConfig, "setPhoneScreenHeight", 480L)
             setConfigLong(mobileConfig, "setTargetFPS", config.fps.toLong())
             setConfigLong(mobileConfig, "setDiscoveryTimeoutSec", 10L)
             setConfigLong(mobileConfig, "setDiscoveryTries", 3L)
             setConfigLong(mobileConfig, "setStartupTimeoutSec", 15L)
             setConfigLong(mobileConfig, "setTeardownTimeoutSec", 5L)
             setConfigBool(mobileConfig, "setProactivePxcHeartbeatEnabled", true)
-            setConfigBool(mobileConfig, "setPlainVideoFramingAllowed", true)
             setConfigBool(mobileConfig, "setAppStatusNotifyEnabled", true)
             setConfigString(mobileConfig, "setPhoneBrand", Build.BRAND ?: "Android")
             setConfigString(mobileConfig, "setPhoneModel", Build.MODEL ?: "Phone")
@@ -87,23 +84,27 @@ class RidedaemonTransport : EasyConnTransport {
             setConfigString(mobileConfig, "setTimeZoneID", TimeZone.getDefault().id)
             setConfigLong(mobileConfig, "setTimeZoneOffsetSeconds", (TimeZone.getDefault().rawOffset / 1000).toLong())
 
-            CastStateHolder.log("MobileConfig 已配置: ${config.width}x${config.height}@${config.fps}fps, 主动心跳=开")
+            CastStateHolder.log("MobileConfig 已配置: 800x480@${config.fps}fps, 默认封装+主动心跳")
 
-            // 3. 创建 MobileCallback 代理
             val callbackInterface = Class.forName("api.MobileCallback")
             val callbackProxy = Proxy.newProxyInstance(
                 callbackInterface.classLoader,
                 arrayOf(callbackInterface)
             ) { _, method, args ->
                 val name = method.name
-                val detail = args?.joinToString(", ") { it?.toString() ?: "null" } ?: ""
                 if (!name.contains("frame", ignoreCase = true)) {
+                    val detail = args?.joinToString(", ") { arg ->
+                        when (arg) {
+                            null -> "null"
+                            is ByteArray -> formatPayload(arg)
+                            else -> arg.toString()
+                        }
+                    } ?: ""
                     CastStateHolder.log("HUD回调 $name($detail)")
                 }
                 null
             }
 
-            // 4. 创建 MobileSession
             val newSession = apiClass.methods.firstOrNull {
                 it.name == "newMobileSession" && it.parameterCount == 2
             } ?: error("未找到 Api.newMobileSession(2)")
@@ -113,7 +114,6 @@ class RidedaemonTransport : EasyConnTransport {
             sessionObj = session
             val sessionClass = session.javaClass
 
-            // 5. 绑定 StreamHost(ip, portStr, packageName)
             val newStreamHost = apiClass.methods.firstOrNull {
                 it.name == "newStreamHost" && it.parameterCount == 3
             } ?: error("未找到 Api.newStreamHost(3)")
@@ -130,14 +130,12 @@ class RidedaemonTransport : EasyConnTransport {
             }?.invoke(session, streamHost)
             CastStateHolder.log("已绑定主机 ${dash.ip}:${dash.port}")
 
-            // 6. 强制通过仪表 Wi-Fi 网卡建立 TCP 连接并安全移交 fd
             val startWithFd = sessionClass.methods.firstOrNull {
                 it.name == "startSessionWithSocketFd" && it.parameterCount == 1
             }
 
             try {
                 if (startWithFd != null) {
-                    CastStateHolder.log("通过 Wi-Fi 网卡直连 TCP ${dash.ip}:${dash.port} ...")
                     val socketFactory = wifiNetwork?.socketFactory ?: SocketFactory.getDefault()
                     val sock = socketFactory.createSocket()
                     sock.tcpNoDelay = true
@@ -172,6 +170,16 @@ class RidedaemonTransport : EasyConnTransport {
             CastStateHolder.log("握手成功，开始向哈士奇 150 推流！(push=${pushMethod?.name})")
             "${dash.ip}:${dash.port}"
         }
+    }
+
+    private fun formatPayload(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return "bytes[0]"
+        val ascii = bytes.take(48).map { b ->
+            val c = b.toInt() and 0xFF
+            if (c in 32..126) c.toChar() else '.'
+        }.joinToString("")
+        val hex = bytes.take(20).joinToString(" ") { "%02X".format(it) }
+        return "len=${bytes.size} hex=[$hex] txt=[$ascii]"
     }
 
     private fun setConfigLong(target: Any, methodName: String, value: Long) {
@@ -260,7 +268,7 @@ class RidedaemonTransport : EasyConnTransport {
             push.invoke(session, frameBytes)
             val count = pushedFrames.incrementAndGet()
             if (count == 1L || count == 10L || count == 60L) {
-                val head = frameBytes.take(10).joinToString(" ") { "%02X".format(it) }
+                val head = frameBytes.take(18).joinToString(" ") { "%02X".format(it) }
                 CastStateHolder.log("已推流第 $count 帧 (size=${frameBytes.size}, key=$isKeyFrame, head=$head)")
             }
         } catch (e: InvocationTargetException) {
