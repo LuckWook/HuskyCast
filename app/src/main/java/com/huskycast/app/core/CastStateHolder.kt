@@ -74,7 +74,7 @@ object CastStateHolder {
                 val sw = StringWriter()
                 throwable.printStackTrace(PrintWriter(sw))
                 val stackLines = sw.toString().lines().take(12).joinToString("\n")
-                appendToDisk("【CRASH 闪退】线程=${thread.name}:${throwable.javaClass.simpleName}: ${throwable.message}\n$stackLines")
+                appendToDisk("【CRASH 闪退】线程=${thread.name}: ${throwable.javaClass.simpleName}: ${throwable.message}\n$stackLines")
             } catch (_: Throwable) {
             }
             prevHandler?.uncaughtException(thread, throwable)
@@ -87,7 +87,7 @@ object CastStateHolder {
 
     fun log(line: String) {
         val ts = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
-        val formatted = "[$ts]$line"
+        val formatted = "[$ts] $line"
         appendToDisk(formatted)
         _status.value = _status.value.let { cur ->
             val updated = (cur.recentLogs + formatted).takeLast(40)
