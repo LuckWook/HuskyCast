@@ -21,8 +21,8 @@ import com.huskycast.app.core.CastStateHolder
 import com.huskycast.app.core.ConnectionState
 import com.huskycast.app.media.H264ScreenEncoder
 import com.huskycast.app.model.HuskyPrefs
-import com.huskycast.app.network.HuskyBluetoothConnector
 import com.huskycast.app.network.HuskyWifiConnector
+import com.huskycast.app.network.LanBrowserMirrorServer
 import com.huskycast.app.transport.RidedaemonTransport
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,10 +39,11 @@ class ProjectionForegroundService : Service() {
     private var sessionJob: Job? = null
 
     private lateinit var wifiConnector: HuskyWifiConnector
-    private lateinit var btConnector: HuskyBluetoothConnector
+    private var btConnector: Any? = null
     private val transport = RidedaemonTransport()
     private var mediaProjection: MediaProjection? = null
     private var encoder: H264ScreenEncoder? = null
+    private var lanServer: LanBrowserMirrorServer? = null
 
     private var lastLocation: Location? = null
     private var totalDistanceMeters = 0f
@@ -66,8 +67,12 @@ class ProjectionForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        CastStateHolder.init(applicationContext)
         wifiConnector = HuskyWifiConnector(this)
-        btConnector = HuskyBluetoothConnector(this)
+        btConnector = runCatching {
+            val cls = Class.forName("com.huskycast.app.network.HuskyBluetoothConnector")
+            cls.getConstructor(Context::class.java).newInstance(this)
+        }.getOrNull()
         createNotificationChannel()
     }
 
@@ -92,17 +97,77 @@ class ProjectionForegroundService : Service() {
                 startGpsTracking()
                 startCastingLoop(resultCode, data)
             }
+            ACTION_START_LAN_BROWSER -> {
+                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+                val data = IntentCompat.getParcelableExtra(intent, EXTRA_RESULT_DATA, Intent::class.java)
+                if (resultCode != Activity.RESULT_OK || data == null) {
+                    CastStateHolder.update {
+                        it.copy(state = ConnectionState.ERROR, message = "未获得屏幕录制权限")
+                    }
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                startForeground(NOTIFICATION_ID, buildNotification("正在启动局域网浏览器投屏..."))
+                startGpsTracking()
+                startLanBrowserCast(resultCode, data)
+            }
         }
         return START_STICKY
     }
 
+    private fun startLanBrowserCast(resultCode: Int, data: Intent) {
+        stopActiveStreamsOnly()
+        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val mp = mpm.getMediaProjection(resultCode, data)
+        mediaProjection = mp
+        if (mp == null) {
+            CastStateHolder.update {
+                it.copy(state = ConnectionState.ERROR, message = "无法创建屏幕捕获会话")
+            }
+            return
+        }
+
+        val densityDpi = resources.displayMetrics.densityDpi
+        sessionJob = serviceScope.launch {
+            runCatching {
+                val server = LanBrowserMirrorServer(mp, width = 800, height = 352, port = 8080)
+                val url = server.start(densityDpi)
+                lanServer = server
+                CastStateHolder.update {
+                    it.copy(
+                        state = ConnectionState.STREAMING,
+                        hudHost = url,
+                        message = "浏览器打开: $url"
+                    )
+                }
+                updateNotification("局域网预览: $url")
+            }.onFailure { t ->
+                CastStateHolder.log("局域网投屏启动失败: ${t.message}")
+                CastStateHolder.update {
+                    it.copy(state = ConnectionState.ERROR, message = "局域网投屏启动失败: ${t.message}")
+                }
+            }
+        }
+    }
+
     private fun startCastingLoop(resultCode: Int, data: Intent) {
-        sessionJob?.cancel()
+        stopActiveStreamsOnly()
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         mediaProjection = mpm.getMediaProjection(resultCode, data)
 
         val config = HuskyPrefs.load(this)
         val densityDpi = resources.displayMetrics.densityDpi
+
+        // 同时连接哈士奇 150 仪表 BLE 蓝牙（不抢占头盔音乐通道）
+        runCatching {
+            btConnector?.let { bt ->
+                bt.javaClass.methods.firstOrNull {
+                    it.name.contains("connect", ignoreCase = true) &&
+                        !it.name.contains("disconnect", ignoreCase = true) &&
+                        it.parameterCount == 0
+                }?.invoke(bt)
+            }
+        }
 
         sessionJob = serviceScope.launch {
             var retryDelayMs = 3000L
@@ -111,14 +176,13 @@ class ProjectionForegroundService : Service() {
                     it.copy(state = ConnectionState.CONNECTING_WIFI, message = "正在连接 ${config.ssid}...")
                 }
 
-                btConnector.connectDashboard()
-                val wifiNet = wifiConnector.connectToHuskyAp(config.ssid, config.password)
+                val wifiNetwork = wifiConnector.connectToHuskyAp(config.ssid, config.password)
 
                 CastStateHolder.update {
                     it.copy(state = ConnectionState.DISCOVERING_HUD, message = "正在与哈士奇 150 握手...")
                 }
 
-                val startRes = transport.startSession(this@ProjectionForegroundService, wifiNet, config)
+                val startRes = transport.startSession(this@ProjectionForegroundService, wifiNetwork, config)
                 if (startRes.isSuccess) {
                     val host = startRes.getOrDefault("EasyConn")
                     retryDelayMs = 3000L
@@ -170,22 +234,36 @@ class ProjectionForegroundService : Service() {
         }
     }
 
-    private fun stopCasting() {
+    private fun stopActiveStreamsOnly() {
         sessionJob?.cancel()
         sessionJob = null
+        lanServer?.stop()
+        lanServer = null
         encoder?.stop()
         encoder = null
         transport.stopSession()
         runCatching { mediaProjection?.stop() }
         mediaProjection = null
+    }
+
+    private fun stopCasting() {
+        stopActiveStreamsOnly()
         wifiConnector.disconnect()
-        btConnector.disconnect()
+        runCatching {
+            btConnector?.let { bt ->
+                bt.javaClass.methods.firstOrNull {
+                    (it.name.contains("disconnect", ignoreCase = true) ||
+                        it.name.equals("close", ignoreCase = true)) &&
+                        it.parameterCount == 0
+                }?.invoke(bt)
+            }
+        }
         runCatching {
             val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
             lm.removeUpdates(locationListener)
         }
         CastStateHolder.update {
-            it.copy(state = ConnectionState.IDLE, message = "已停止投屏", fpsActual = 0)
+            it.copy(state = ConnectionState.IDLE, hudHost = "", message = "已停止投屏", fpsActual = 0)
         }
     }
 
@@ -231,6 +309,7 @@ class ProjectionForegroundService : Service() {
         const val CHANNEL_ID = "huskycast_projection"
         const val NOTIFICATION_ID = 15001
         const val ACTION_START = "com.huskycast.app.ACTION_START"
+        const val ACTION_START_LAN_BROWSER = "com.huskycast.app.ACTION_START_LAN_BROWSER"
         const val ACTION_STOP = "com.huskycast.app.ACTION_STOP"
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"
