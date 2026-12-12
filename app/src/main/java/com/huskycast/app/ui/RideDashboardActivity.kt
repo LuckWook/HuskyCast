@@ -6,6 +6,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Bundle
+import android.provider.Settings
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.filled.LocalGasStation
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Navigation
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
@@ -106,10 +108,25 @@ class RideDashboardActivity : ComponentActivity() {
         }
     }
 
-    private fun setPocketBlackout(enabled: Boolean) {
+    private fun setPocketDimMode(enabled: Boolean) {
         val lp = window.attributes
         lp.screenBrightness = if (enabled) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         window.attributes = lp
+    }
+
+    private fun isNotificationListenerEnabled(): Boolean {
+        val enabled = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: return false
+        return enabled.contains(packageName)
+    }
+
+    private fun openNotificationListenerSettings() {
+        runCatching {
+            startActivity(
+                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+        }
     }
 
     private fun getBatteryPercent(): Int {
@@ -163,13 +180,15 @@ class RideDashboardActivity : ComponentActivity() {
         var showAppGrid by remember { mutableStateOf(false) }
         var clockText by remember { mutableStateOf("00:00") }
         var batteryPct by remember { mutableIntStateOf(getBatteryPercent()) }
+        var hasMediaPerm by remember { mutableStateOf(isNotificationListenerEnabled()) }
 
         LaunchedEffect(Unit) {
             val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
             while (true) {
                 clockText = fmt.format(Date())
                 batteryPct = getBatteryPercent()
-                delay(5000)
+                hasMediaPerm = isNotificationListenerEnabled()
+                delay(4000)
             }
         }
 
@@ -188,7 +207,7 @@ class RideDashboardActivity : ComponentActivity() {
                     .padding(10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // 1. 左侧 CarPlay / CarWithin 胶囊 Dock 栏
+                // 1. 左侧 CarPlay 胶囊 Dock 栏
                 Surface(
                     color = Color(0xCC131923),
                     shape = RoundedCornerShape(20.dp),
@@ -204,7 +223,6 @@ class RideDashboardActivity : ComponentActivity() {
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        // 时间 + 电量 + 连接灯
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
                                 text = clockText,
@@ -235,7 +253,6 @@ class RideDashboardActivity : ComponentActivity() {
                             }
                         }
 
-                        // 中部 3 枚 CarPlay 风格彩色圆角 App 图标
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -261,7 +278,6 @@ class RideDashboardActivity : ComponentActivity() {
                             )
                         }
 
-                        // 底部 CarPlay 分屏 / 九宫格切换键
                         Box(
                             modifier = Modifier
                                 .size(40.dp)
@@ -280,12 +296,12 @@ class RideDashboardActivity : ComponentActivity() {
                     }
                 }
 
-                // 2. 右侧主内容区：CarPlay 分屏主页 vs 应用网格
+                // 2. 右侧主内容区
                 if (showAppGrid) {
                     CarPlayAppGrid(
                         onEnterPocketMode = {
                             pocketMode = true
-                            setPocketBlackout(true)
+                            setPocketDimMode(true)
                         },
                         onBackToSettings = { finish() }
                     )
@@ -297,36 +313,49 @@ class RideDashboardActivity : ComponentActivity() {
                         speedKmh = status.speedKmh,
                         tripKm = status.tripDistanceKm,
                         statusMsg = status.message,
+                        mediaTitle = status.mediaTitle,
+                        mediaArtist = status.mediaArtist,
+                        isMediaPlaying = status.isMediaPlaying,
+                        hasMediaPerm = hasMediaPerm,
+                        onRequestMediaPerm = { openNotificationListenerSettings() },
                         onEnterPocketMode = {
                             pocketMode = true
-                            setPocketBlackout(true)
+                            setPocketDimMode(true)
                         },
                         onBackToSettings = { finish() }
                     )
                 }
             }
 
-            // OLED 纯黑防误触省电遮罩（双击唤醒）
+            // 透明防误触层：只把手机背光降到 1% 并拦截误触，绝不覆盖黑屏，车机仪表始终高亮显示！
             if (pocketMode) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black)
+                        .background(Color.Transparent)
                         .pointerInput(Unit) {
                             detectTapGestures(
                                 onDoubleTap = {
                                     pocketMode = false
-                                    setPocketBlackout(false)
+                                    setPocketDimMode(false)
                                 }
                             )
                         },
-                    contentAlignment = Alignment.Center
+                    contentAlignment = Alignment.BottomCenter
                 ) {
-                    Text(
-                        text = "防误触省电模式中 · 双击恢复画面",
-                        color = Color(0xFF282828),
-                        fontSize = 13.sp
-                    )
+                    Surface(
+                        color = Color(0xB3000000),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, Color(0xFF00E5A0)),
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    ) {
+                        Text(
+                            text = "省电防误触已锁定（仪表保持高亮）· 双击任意处解锁",
+                            color = Color(0xFF00E5A0),
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
         }
@@ -360,6 +389,11 @@ class RideDashboardActivity : ComponentActivity() {
         speedKmh: Float,
         tripKm: Float,
         statusMsg: String,
+        mediaTitle: String,
+        mediaArtist: String,
+        isMediaPlaying: Boolean,
+        hasMediaPerm: Boolean,
+        onRequestMediaPerm: () -> Unit,
         onEnterPocketMode: () -> Unit,
         onBackToSettings: () -> Unit
     ) {
@@ -367,7 +401,7 @@ class RideDashboardActivity : ComponentActivity() {
             modifier = Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // 左侧 56%：CarPlay 导航 & 骑行车速主卡片
+            // 左侧 56%：导航 & 骑行车速主卡片
             Card(
                 colors = CardDefaults.cardColors(containerColor = Color(0xE6141B25)),
                 shape = RoundedCornerShape(22.dp),
@@ -382,7 +416,6 @@ class RideDashboardActivity : ComponentActivity() {
                         .padding(16.dp),
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // 顶部车型与推流标签
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -418,7 +451,6 @@ class RideDashboardActivity : ComponentActivity() {
                         }
                     }
 
-                    // 中部大字车速 + 里程
                     Row(
                         verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -440,7 +472,6 @@ class RideDashboardActivity : ComponentActivity() {
                         }
                     }
 
-                    // 底部 CarPlay 快捷导航胶囊栏
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -470,21 +501,21 @@ class RideDashboardActivity : ComponentActivity() {
                 }
             }
 
-            // 右侧 44%：上下双卡（上：仪表状态+防误触 / 下：汽水音乐 Now Playing）
+            // 右侧 44%：上下双卡
             Column(
                 modifier = Modifier
                     .weight(0.44f)
                     .fillMaxHeight(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // 右上卡：投屏链路与快捷防误触
+                // 右上卡：投屏链路与超低亮防误触按钮
                 Card(
                     colors = CardDefaults.cardColors(containerColor = Color(0xE6141B25)),
                     shape = RoundedCornerShape(22.dp),
                     border = BorderStroke(1.dp, Color(0xFF233042)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(0.46f)
+                        .weight(0.45f)
                 ) {
                     Row(
                         modifier = Modifier
@@ -527,7 +558,7 @@ class RideDashboardActivity : ComponentActivity() {
                                     .clickable(onClick = onEnterPocketMode),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.DarkMode, "防误触黑屏", tint = Color(0xFF00E5A0), modifier = Modifier.size(20.dp))
+                                Icon(Icons.Default.DarkMode, "省电防误触", tint = Color(0xFF00E5A0), modifier = Modifier.size(20.dp))
                             }
                             Box(
                                 modifier = Modifier
@@ -543,14 +574,14 @@ class RideDashboardActivity : ComponentActivity() {
                     }
                 }
 
-                // 右下卡：CarPlay 风格汽水音乐播放卡片
+                // 右下卡：CarPlay 实时歌名音乐卡片
                 Card(
                     colors = CardDefaults.cardColors(containerColor = Color(0xE6141B25)),
                     shape = RoundedCornerShape(22.dp),
                     border = BorderStroke(1.dp, Color(0xFF233042)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(0.54f)
+                        .weight(0.55f)
                 ) {
                     Column(
                         modifier = Modifier
@@ -561,9 +592,7 @@ class RideDashboardActivity : ComponentActivity() {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { launchExternalApp("com.luna.music") }
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Box(
                                 modifier = Modifier
@@ -573,25 +602,47 @@ class RideDashboardActivity : ComponentActivity() {
                                         Brush.linearGradient(
                                             listOf(Color(0xFF00F0A8), Color(0xFF00996D))
                                         )
-                                    ),
+                                    )
+                                    .clickable { launchExternalApp("com.luna.music") },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(Icons.Default.MusicNote, null, tint = Color(0xFF061611), modifier = Modifier.size(20.dp))
                             }
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { launchExternalApp("com.luna.music") }
+                            ) {
                                 Text(
-                                    text = "汽水音乐",
+                                    text = mediaTitle,
                                     color = Color.White,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "点击打开 · 蓝牙耳机直出",
+                                    text = mediaArtist,
                                     color = Color(0xFF8D9BAE),
                                     fontSize = 11.sp,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
+                            }
+                            if (!hasMediaPerm) {
+                                Surface(
+                                    color = Color(0xFF1F2B3A),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.clickable(onClick = onRequestMediaPerm)
+                                ) {
+                                    Text(
+                                        text = "同步歌名",
+                                        color = Color(0xFF00E5A0),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -611,7 +662,12 @@ class RideDashboardActivity : ComponentActivity() {
                                     .clickable { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.PlayArrow, "播放暂停", tint = Color(0xFF0A0D12), modifier = Modifier.size(26.dp))
+                                Icon(
+                                    imageVector = if (isMediaPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = "播放暂停",
+                                    tint = Color(0xFF0A0D12),
+                                    modifier = Modifier.size(26.dp)
+                                )
                             }
                             IconButton(onClick = { sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT) }) {
                                 Icon(Icons.Default.SkipNext, "下一曲", tint = Color.White, modifier = Modifier.size(28.dp))
@@ -693,7 +749,7 @@ class RideDashboardActivity : ComponentActivity() {
                     GridAppTile("网易云", Icons.Default.MusicNote, Color(0xFFFF5252), Color(0xFFC62828)) {
                         launchExternalApp("com.netease.cloudmusic")
                     }
-                    GridAppTile("防误触黑屏", Icons.Default.DarkMode, Color(0xFF2C3A4E), Color(0xFF182230), Color(0xFF00E5A0)) {
+                    GridAppTile("省电防误触", Icons.Default.DarkMode, Color(0xFF2C3A4E), Color(0xFF182230), Color(0xFF00E5A0)) {
                         onEnterPocketMode()
                     }
                     GridAppTile("返回设置", Icons.Default.Settings, Color(0xFF3B4859), Color(0xFF222B38)) {
