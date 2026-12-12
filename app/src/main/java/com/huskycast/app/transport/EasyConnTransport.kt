@@ -1,20 +1,26 @@
 package com.huskycast.app.transport
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import com.huskycast.app.core.CastStateHolder
 import com.huskycast.app.model.HuskyConfig
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 interface EasyConnTransport {
-    fun startSession(context: Context, config: HuskyConfig): Result<String>
+    fun startSession(context: Context, wifiNetwork: Network?, config: HuskyConfig): Result<String>
     fun pushAvccOrAnnexBFrame(frameBytes: ByteArray, isKeyFrame: Boolean)
     fun stopSession()
 }
@@ -32,6 +38,7 @@ class RidedaemonTransport : EasyConnTransport {
     private var pushMethod: Method? = null
     private var stopMethod: Method? = null
     private var annexBConverter: Method? = null
+    private var activeSocket: Socket? = null
 
     private fun unwrap(t: Throwable): Throwable {
         var cur: Throwable = t
@@ -41,7 +48,21 @@ class RidedaemonTransport : EasyConnTransport {
         return cur
     }
 
-    override fun startSession(context: Context, config: HuskyConfig): Result<String> {
+    private fun resolveWifiNetwork(context: Context, preferred: Network?): Network? {
+        if (preferred != null) return preferred
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        @Suppress("DEPRECATION")
+        return cm.allNetworks.firstOrNull { net ->
+            val caps = cm.getNetworkCapabilities(net)
+            caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        }
+    }
+
+    override fun startSession(
+        context: Context,
+        wifiNetwork: Network?,
+        config: HuskyConfig
+    ): Result<String> {
         return try {
             val clazz = Class.forName("api.Api")
             annexBConverter = clazz.methods.firstOrNull {
@@ -52,7 +73,7 @@ class RidedaemonTransport : EasyConnTransport {
             val hud = discoverViaAndroidNsd(context)
                 ?: error("8秒内未通过 NsdManager 发现 _EasyConn._tcp. 仪表服务")
 
-            CastStateHolder.log("NSD发现仪表: ${hud.name} @ ${hud.hostIp}:${hud.port} txt=${hud.txtMap}")
+            CastStateHolder.log("NSD发现仪表: ${hud.name} @ ${hud.hostIp}:${hud.port}")
 
             // 2. Create MobileSession(MobileConfig, MobileCallback)
             val factory = clazz.methods.firstOrNull {
@@ -75,15 +96,30 @@ class RidedaemonTransport : EasyConnTransport {
             val streamHostType = setHost.parameterTypes[0]
             val streamHostObj = buildStreamHost(clazz, streamHostType, hud, config)
             setHost.invoke(session, streamHostObj)
-            CastStateHolder.log("已通过 setECHost 绑定 ${hud.hostIp}:${hud.port}")
+            CastStateHolder.log("已绑定主机 ${hud.hostIp}:${hud.port}")
 
-            // 4. Start EasyConn session
-            val start = sessionClass.methods.firstOrNull {
-                it.name.equals("startSession", ignoreCase = true) && it.parameterCount == 0
-            } ?: error("未找到 startSession()")
+            // 4. Open TCP socket explicitly on the Wi-Fi network (bypasses 4G default route)
+            val startWithFd = sessionClass.methods.firstOrNull {
+                it.name.equals("startSessionWithSocketFd", ignoreCase = true) && it.parameterCount == 1
+            }
 
-            CastStateHolder.log("正在启动 EasyConn 握手与推流服务...")
-            start.invoke(session)
+            val targetWifi = resolveWifiNetwork(context, wifiNetwork)
+            if (startWithFd != null && targetWifi != null) {
+                CastStateHolder.log("通过 Wi-Fi 网卡直连 TCP ${hud.hostIp}:${hud.port} ...")
+                val sock = targetWifi.socketFactory.createSocket()
+                sock.connect(InetSocketAddress(hud.hostIp, hud.port), 5000)
+                activeSocket = sock
+                val pfd = ParcelFileDescriptor.fromSocket(sock)
+                val fd = pfd.detachFd().toLong()
+                CastStateHolder.log("TCP 直连成功 (fd=$fd)，启动 EasyConn 握手...")
+                startWithFd.invoke(session, fd)
+            } else {
+                val start = sessionClass.methods.firstOrNull {
+                    it.name.equals("startSession", ignoreCase = true) && it.parameterCount == 0
+                } ?: error("未找到 startSession()")
+                CastStateHolder.log("启动 EasyConn 握手...")
+                start.invoke(session)
+            }
 
             pushMethod = sessionClass.methods.firstOrNull {
                 it.name.equals("pushFrame", ignoreCase = true) && it.parameterCount == 1
@@ -92,7 +128,7 @@ class RidedaemonTransport : EasyConnTransport {
                 it.name.equals("stopSession", ignoreCase = true) && it.parameterCount == 0
             }
 
-            CastStateHolder.log("握手成功，推流通道已就绪！")
+            CastStateHolder.log("握手成功，开始向哈士奇 150 推流！")
             Result.success("${hud.hostIp}:${hud.port}")
         } catch (t: Throwable) {
             val real = unwrap(t)
@@ -114,7 +150,6 @@ class RidedaemonTransport : EasyConnTransport {
             }
 
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                CastStateHolder.log("NSD 扫到服务: ${serviceInfo.serviceName}")
                 try {
                     nsd.resolveService(serviceInfo, object : NsdManager.ResolveListener {
                         override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
@@ -176,7 +211,7 @@ class RidedaemonTransport : EasyConnTransport {
         }?.value?.takeIf { it.isNotBlank() } ?: config.expectedPackageName
 
         val factory = apiClass.methods.firstOrNull { it.returnType == streamHostType }
-        val hostObj = if (factory != null) {
+        return if (factory != null) {
             var strIdx = 0
             val fArgs = factory.parameterTypes.map { t ->
                 when (t) {
@@ -224,7 +259,6 @@ class RidedaemonTransport : EasyConnTransport {
                 ctor.newInstance(*cArgs)
             }
         }
-        return hostObj
     }
 
     private fun buildArg(
@@ -332,5 +366,10 @@ class RidedaemonTransport : EasyConnTransport {
             }
         }
         stopMethod = null
+        try {
+            activeSocket?.close()
+        } catch (_: Throwable) {
+        }
+        activeSocket = null
     }
 }
