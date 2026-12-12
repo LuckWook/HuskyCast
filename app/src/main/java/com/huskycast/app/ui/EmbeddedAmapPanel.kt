@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -79,6 +80,28 @@ private data class SearchPlaceItem(
     val lng: Double
 )
 
+private data class CandidateRouteItem(
+    val routeId: Int,
+    val label: String,
+    val distanceMeters: Int,
+    val durationSeconds: Int,
+    val trafficLights: Int,
+    val tollCost: Int
+)
+
+private enum class RoutePlanMode(
+    val title: String,
+    val congestion: Boolean,
+    val avoidHighway: Boolean,
+    val avoidCost: Boolean,
+    val preferHighway: Boolean
+) {
+    MOTO("摩托(避高速)", true, true, false, false),
+    CAR("驾车智能", true, false, false, false),
+    HIGHWAY("高速优先", false, false, false, true),
+    NO_TOLL("少收费", true, false, true, false)
+}
+
 private enum class NaviVoiceStyle(val sdkMode: Int, val label: String) {
     DETAIL(2, "详细"),
     CONCISE(1, "简洁"),
@@ -126,9 +149,14 @@ fun EmbeddedAmapPanel(
     var isNavigating by remember { mutableStateOf(false) }
     var isCalculating by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
+    var showRoutePicker by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<SearchPlaceItem>>(emptyList()) }
     var searchStatusText by remember { mutableStateOf("输入目的地后点击「搜索」") }
+    var selectedPlace by remember { mutableStateOf<SearchPlaceItem?>(null) }
+    var routeMode by remember { mutableStateOf(RoutePlanMode.MOTO) }
+    var candidateRoutes by remember { mutableStateOf<List<CandidateRouteItem>>(emptyList()) }
+    var selectedRouteId by remember { mutableStateOf<Int?>(null) }
     var destinationName by remember { mutableStateOf("") }
     var statusBanner by remember { mutableStateOf("") }
     var mapInitError by remember { mutableStateOf<String?>(null) }
@@ -141,6 +169,7 @@ fun EmbeddedAmapPanel(
             AMapNavi.getInstance(context.applicationContext).apply {
                 setUseInnerVoice(true, true)
                 setBroadcastMode(NaviVoiceStyle.DETAIL.sdkMode)
+                setMultipleRouteNaviMode(true)
             }
         }.onFailure {
             CastStateHolder.log("AmapNavi 初始化异常: ${it.javaClass.simpleName}: ${it.message}")
@@ -162,25 +191,98 @@ fun EmbeddedAmapPanel(
         Toast.makeText(context, "高德语音：${style.label}播报", Toast.LENGTH_SHORT).show()
     }
 
+    fun calculateRoutesFor(place: SearchPlaceItem, mode: RoutePlanMode) {
+        val navi = amapNavi ?: run {
+            statusBanner = "导航引擎未就绪"
+            return
+        }
+        selectedPlace = place
+        destinationName = place.name
+        routeMode = mode
+        showSearch = false
+        showRoutePicker = true
+        isCalculating = true
+        candidateRoutes = emptyList()
+        selectedRouteId = null
+        statusBanner = ""
+
+        val startPoi = currentLatLng?.let { NaviPoi("我的位置", it, "") }
+        val endPoi = NaviPoi(place.name, LatLng(place.lat, place.lng), place.poiId)
+        val strategy = runCatching {
+            navi.strategyConvert(
+                mode.congestion,
+                mode.avoidHighway,
+                mode.avoidCost,
+                mode.preferHighway,
+                true // multipleRoute = true，返回最多 3 条备选路线
+            )
+        }.getOrDefault(0)
+
+        val ok = runCatching {
+            navi.setBroadcastMode(voiceStyle.sdkMode)
+            navi.calculateDriveRoute(startPoi, endPoi, null, strategy)
+        }.getOrDefault(false)
+
+        if (!ok) {
+            isCalculating = false
+            statusBanner = "算路未启动，请等待 GPS 定位成功后再试"
+        }
+    }
+
+    fun launchSelectedRoute() {
+        val navi = amapNavi ?: return
+        val rid = selectedRouteId ?: candidateRoutes.firstOrNull()?.routeId ?: return
+        runCatching {
+            navi.selectRouteId(rid)
+            navi.setBroadcastMode(voiceStyle.sdkMode)
+            if (voiceStyle == NaviVoiceStyle.MUTE) {
+                navi.stopSpeak()
+                navi.setUseInnerVoice(false, true)
+            } else {
+                navi.setUseInnerVoice(true, true)
+                navi.startSpeak()
+            }
+            showRoutePicker = false
+            isNavigating = true
+            navi.startNavi(NaviType.GPS)
+            CastStateHolder.log("高德导航: 开始导航 -> $destinationName (routeId=$rid, mode=${routeMode.title})")
+        }.onFailure {
+            statusBanner = "启动导航失败: ${it.message}"
+        }
+    }
+
     DisposableEffect(amapNavi) {
         val listener = object : SimpleNaviListener() {
             override fun onCalculateRouteSuccess(routeResult: AMapCalcRouteResult?) {
                 mainHandler.post {
                     isCalculating = false
-                    statusBanner = ""
-                    isNavigating = true
-                    runCatching {
-                        amapNavi?.setBroadcastMode(voiceStyle.sdkMode)
-                        if (voiceStyle == NaviVoiceStyle.MUTE) {
-                            amapNavi?.stopSpeak()
-                            amapNavi?.setUseInnerVoice(false, true)
-                        } else {
-                            amapNavi?.setUseInnerVoice(true, true)
-                            amapNavi?.startSpeak()
-                        }
-                        amapNavi?.startNavi(NaviType.GPS)
+                    val paths = runCatching { amapNavi?.naviPaths }.getOrNull()
+                    if (isNavigating) {
+                        // 导航中偏航重算时保持继续导航
+                        return@post
                     }
-                    CastStateHolder.log("高德导航: 算路成功，开始实时导航 -> $destinationName")
+                    if (!paths.isNullOrEmpty()) {
+                        val list = paths.entries.take(3).mapIndexed { idx, (id, path) ->
+                            val rawLabel = path.labels?.takeIf { it.isNotBlank() } ?: "方案 ${idx + 1}"
+                            CandidateRouteItem(
+                                routeId = id,
+                                label = rawLabel,
+                                distanceMeters = path.allLength,
+                                durationSeconds = path.allTime,
+                                trafficLights = runCatching { path.lightList?.size ?: 0 }.getOrDefault(0),
+                                tollCost = runCatching { path.tollCost }.getOrDefault(0)
+                            )
+                        }
+                        candidateRoutes = list
+                        selectedRouteId = list.firstOrNull()?.routeId
+                        showRoutePicker = true
+                        statusBanner = ""
+                    } else {
+                        // 单路线兜底直接开导
+                        showRoutePicker = false
+                        isNavigating = true
+                        runCatching { amapNavi?.startNavi(NaviType.GPS) }
+                    }
                 }
             }
 
@@ -220,6 +322,7 @@ fun EmbeddedAmapPanel(
                 mainHandler.post {
                     statusBanner = "已到达目的地：$destinationName"
                     isNavigating = false
+                    showRoutePicker = false
                     runCatching { amapNavi?.stopNavi() }
                 }
             }
@@ -276,7 +379,7 @@ fun EmbeddedAmapPanel(
                             searchStatusText = if (items.isEmpty()) {
                                 "未找到「$trimmed」相关地点，请换个关键词"
                             } else {
-                                "找到 ${items.size} 个地点，点击即可开始导航"
+                                "找到 ${items.size} 个地点，点击选择路线"
                             }
                         } else {
                             searchStatusText = "搜索失败（高德错误码 $rCode），请检查网络或 Key/SHA1"
@@ -294,37 +397,11 @@ fun EmbeddedAmapPanel(
         }
     }
 
-    fun startNavigationTo(place: SearchPlaceItem) {
-        val navi = amapNavi ?: run {
-            statusBanner = "导航引擎未就绪"
-            return
-        }
-        destinationName = place.name
-        showSearch = false
-        isCalculating = true
-        statusBanner = "正在规划摩托路线(避开高速) -> ${place.name}..."
-
-        val startPoi = currentLatLng?.let { NaviPoi("我的位置", it, "") }
-        val endPoi = NaviPoi(place.name, LatLng(place.lat, place.lng), place.poiId)
-        val strategy = runCatching {
-            navi.strategyConvert(true, true, false, false, false)
-        }.getOrDefault(0)
-
-        val ok = runCatching {
-            navi.setBroadcastMode(voiceStyle.sdkMode)
-            navi.calculateDriveRoute(startPoi, endPoi, null, strategy)
-        }.getOrDefault(false)
-
-        if (!ok) {
-            isCalculating = false
-            statusBanner = "算路未启动，请等待 GPS 定位成功后再试"
-        }
-    }
-
     fun stopNavigation() {
         runCatching { amapNavi?.stopNavi() }
         isNavigating = false
         isCalculating = false
+        showRoutePicker = false
         statusBanner = ""
     }
 
@@ -432,7 +509,7 @@ fun EmbeddedAmapPanel(
                 }
             }
 
-            // 顶部悬浮栏：搜索 + 加油 + 播报风格切换 + FPS
+            // 顶部悬浮栏
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -485,7 +562,6 @@ fun EmbeddedAmapPanel(
                     )
                 }
 
-                // 一键切换高德播报风格（详细 / 简洁 / 静音）
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
@@ -575,7 +651,7 @@ fun EmbeddedAmapPanel(
                 }
             }
         } else {
-            // ===== 模式 2：实时 3D 导航视图 =====
+            // ===== 模式 2：实时 3D 导航视图（已开启红绿灯倒计时气泡 & 拥堵气泡） =====
             val naviView = remember {
                 runCatching {
                     AMapNaviView(context).apply {
@@ -587,6 +663,9 @@ fun EmbeddedAmapPanel(
                         opts.setAutoChangeZoom(true)
                         opts.setNaviArrowVisible(true)
                         viewOptions = opts
+                        // 开启高德红绿灯倒计时气泡与拥堵气泡
+                        runCatching { setShowTrafficLightView(true) }
+                        runCatching { setShowDriveCongestion(true) }
                     }
                 }.onFailure {
                     statusBanner = "导航视图初始化失败: ${it.message}"
@@ -621,7 +700,7 @@ fun EmbeddedAmapPanel(
                 )
             }
 
-            // 顶部导航指引条 + 播报切换按钮 + 结束按钮
+            // 顶部导航指引条 + 播报切换 + 结束按钮
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -658,7 +737,6 @@ fun EmbeddedAmapPanel(
                     )
                 }
                 Spacer(Modifier.width(6.dp))
-                // 导航中一键切换 详细/简洁/静音
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
@@ -715,7 +793,7 @@ fun EmbeddedAmapPanel(
             }
         }
 
-        if (statusBanner.isNotBlank() && !showSearch) {
+        if (statusBanner.isNotBlank() && !showSearch && !showRoutePicker) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -726,6 +804,196 @@ fun EmbeddedAmapPanel(
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Text(statusBanner, color = Color(0xFFFFD166), fontSize = 12.sp)
+            }
+        }
+
+        // ===== 行前多路线选择浮层（摩托/驾车/高速优先/少收费 + 最多 3 条备选路线） =====
+        if (showRoutePicker && !isNavigating) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xF50E141C))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    // 标题栏
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "前往：$destinationName",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "重搜",
+                            color = Color(0xFF4DA3FF),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF1A2432))
+                                .clickable {
+                                    showRoutePicker = false
+                                    showSearch = true
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "关闭",
+                            color = Color(0xFF9EB0C6),
+                            fontSize = 12.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF1A2432))
+                                .clickable { showRoutePicker = false }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    // 出行/策略切换栏（摩托避高速 / 驾车智能 / 高速优先 / 少收费）
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        RoutePlanMode.entries.forEach { mode ->
+                            val active = routeMode == mode
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (active) Color(0xFF1A7BFF) else Color(0xFF1A2432))
+                                    .clickable {
+                                        selectedPlace?.let { calculateRoutesFor(it, mode) }
+                                    }
+                                    .padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = mode.title,
+                                    color = if (active) Color.White else Color(0xFFAEC0D6),
+                                    fontSize = 11.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    // 备选路线列表
+                    if (isCalculating) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "正在规划 ${routeMode.title} 多条备选路线...",
+                                color = Color(0xFF9DE6C8),
+                                fontSize = 13.sp
+                            )
+                        }
+                    } else if (statusBanner.isNotBlank()) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(statusBanner, color = Color(0xFFFFD166), fontSize = 12.sp)
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            candidateRoutes.forEach { route ->
+                                val picked = route.routeId == selectedRouteId
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(if (picked) Color(0xFF16322A) else Color(0xFF17202C))
+                                        .border(
+                                            width = if (picked) 1.5.dp else 1.dp,
+                                            color = if (picked) Color(0xFF2FE6A6) else Color(0xFF263447),
+                                            shape = RoundedCornerShape(14.dp)
+                                        )
+                                        .clickable {
+                                            selectedRouteId = route.routeId
+                                            runCatching { amapNavi?.selectRouteId(route.routeId) }
+                                        }
+                                        .padding(10.dp)
+                                ) {
+                                    Text(
+                                        text = route.label,
+                                        color = if (picked) Color(0xFF2FE6A6) else Color(0xFF4DA3FF),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = formatDuration(route.durationSeconds),
+                                        color = Color.White,
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = formatMeters(route.distanceMeters),
+                                        color = Color(0xFFB6C6D8),
+                                        fontSize = 12.sp,
+                                        maxLines = 1
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    val tollStr = if (route.tollCost > 0) " · ¥${route.tollCost}" else " · 免费"
+                                    Text(
+                                        text = "红绿灯 ${route.trafficLights}$tollStr",
+                                        color = Color(0xFF8FA3BA),
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 底部：开始导航按钮
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            if (candidateRoutes.isNotEmpty() && !isCalculating) Color(0xFF1A7BFF)
+                            else Color(0xFF253244)
+                        )
+                        .clickable(enabled = candidateRoutes.isNotEmpty() && !isCalculating) {
+                            launchSelectedRoute()
+                        }
+                        .padding(vertical = 11.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isCalculating) "算路中..." else "开始导航",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
 
@@ -820,7 +1088,7 @@ fun EmbeddedAmapPanel(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Color(0xFF17202C))
-                                .clickable { startNavigationTo(place) }
+                                .clickable { calculateRoutesFor(place, routeMode) }
                                 .padding(horizontal = 12.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -851,7 +1119,7 @@ fun EmbeddedAmapPanel(
                                 }
                             }
                             Text(
-                                text = "导航",
+                                text = "选路",
                                 color = Color(0xFF4DA3FF),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
