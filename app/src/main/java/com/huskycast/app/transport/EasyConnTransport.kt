@@ -48,7 +48,7 @@ class RidedaemonTransport : EasyConnTransport {
                 it.name.equals("buildAnnexBAU", ignoreCase = true) && it.parameterCount == 1
             }
 
-            // 1. Use Android native NsdManager to discover _EasyConn._tcp. (bypasses Go SELinux netlink restriction)
+            // 1. Android native NsdManager discovery for _EasyConn._tcp.
             val hud = discoverViaAndroidNsd(context)
                 ?: error("8秒内未通过 NsdManager 发现 _EasyConn._tcp. 仪表服务")
 
@@ -67,7 +67,7 @@ class RidedaemonTransport : EasyConnTransport {
             sessionObj = session
             val sessionClass = session.javaClass
 
-            // 3. Build api.StreamHost and call setECHost(StreamHost)
+            // 3. Build api.StreamHost(ip, portStr, packageName) and call setECHost
             val setHost = sessionClass.methods.firstOrNull {
                 it.name.equals("setECHost", ignoreCase = true) && it.parameterCount == 1
             } ?: error("未找到 setECHost(StreamHost)")
@@ -77,7 +77,7 @@ class RidedaemonTransport : EasyConnTransport {
             setHost.invoke(session, streamHostObj)
             CastStateHolder.log("已通过 setECHost 绑定 ${hud.hostIp}:${hud.port}")
 
-            // 4. Start EasyConn session (EC init -> PXC :10922 -> Media :10921 / :10920)
+            // 4. Start EasyConn session
             val start = sessionClass.methods.firstOrNull {
                 it.name.equals("startSession", ignoreCase = true) && it.parameterCount == 0
             } ?: error("未找到 startSession()")
@@ -128,7 +128,11 @@ class RidedaemonTransport : EasyConnTransport {
                             resolved.attributes?.forEach { (k, v) ->
                                 txt[k] = if (v != null) String(v, Charsets.UTF_8) else ""
                             }
-                            if (resultRef.compareAndSet(null, DiscoveredHud(resolved.serviceName, ip, port, txt))) {
+                            if (resultRef.compareAndSet(
+                                    null,
+                                    DiscoveredHud(resolved.serviceName, ip, port, txt)
+                                )
+                            ) {
                                 latch.countDown()
                             }
                         }
@@ -165,28 +169,22 @@ class RidedaemonTransport : EasyConnTransport {
         hud: DiscoveredHud,
         config: HuskyConfig
     ): Any {
-        val setters = streamHostType.methods
-            .filter { it.name.startsWith("set") && it.parameterCount == 1 }
-            .joinToString(",") { "${it.name}(${it.parameterTypes[0].simpleName})" }
-        CastStateHolder.log("StreamHost字段: $setters")
-
         val pkgFromTxt = hud.txtMap.entries.firstOrNull { (k, _) ->
-            k.contains("pkg", ignoreCase = true) || k.contains("package", ignoreCase = true) || k.contains("app", ignoreCase = true)
+            k.contains("pkg", ignoreCase = true) ||
+                k.contains("package", ignoreCase = true) ||
+                k.contains("app", ignoreCase = true)
         }?.value?.takeIf { it.isNotBlank() } ?: config.expectedPackageName
 
-        // Try Api factory returning StreamHost first
         val factory = apiClass.methods.firstOrNull { it.returnType == streamHostType }
         val hostObj = if (factory != null) {
-            val sig = factory.parameterTypes.joinToString(",") { it.simpleName }
-            CastStateHolder.log("使用 ${factory.name}($sig)")
             var strIdx = 0
             val fArgs = factory.parameterTypes.map { t ->
                 when (t) {
                     String::class.java -> {
                         val v = when (strIdx) {
                             0 -> hud.hostIp
-                            1 -> pkgFromTxt
-                            else -> hud.name
+                            1 -> hud.port.toString()
+                            else -> pkgFromTxt
                         }
                         strIdx++
                         v
@@ -199,7 +197,9 @@ class RidedaemonTransport : EasyConnTransport {
             factory.invoke(null, *fArgs) ?: error("${factory.name} 返回 null")
         } else {
             val ctor = streamHostType.constructors.firstOrNull { it.parameterCount == 0 }
-                ?: streamHostType.constructors.firstOrNull { !(it.parameterCount == 1 && it.parameterTypes[0] == Int::class.javaPrimitiveType) }
+                ?: streamHostType.constructors.firstOrNull {
+                    !(it.parameterCount == 1 && it.parameterTypes[0] == Int::class.javaPrimitiveType)
+                }
                 ?: error("找不到 StreamHost 构造函数")
             if (ctor.parameterCount == 0) {
                 ctor.newInstance()
@@ -208,7 +208,11 @@ class RidedaemonTransport : EasyConnTransport {
                 val cArgs = ctor.parameterTypes.map { t ->
                     when (t) {
                         String::class.java -> {
-                            val v = if (strIdx == 0) hud.hostIp else pkgFromTxt
+                            val v = when (strIdx) {
+                                0 -> hud.hostIp
+                                1 -> hud.port.toString()
+                                else -> pkgFromTxt
+                            }
                             strIdx++
                             v
                         }
@@ -218,31 +222,6 @@ class RidedaemonTransport : EasyConnTransport {
                     }
                 }.toTypedArray()
                 ctor.newInstance(*cArgs)
-            }
-        }
-
-        // Populate setters cleanly regardless of constructor order
-        for (m in streamHostType.methods) {
-            if (!m.name.startsWith("set") || m.parameterCount != 1) continue
-            val p = m.parameterTypes[0]
-            try {
-                when {
-                    (m.name.contains("ip", ignoreCase = true) ||
-                        m.name.contains("host", ignoreCase = true) ||
-                        m.name.contains("addr", ignoreCase = true)) && p == String::class.java ->
-                        m.invoke(hostObj, hud.hostIp)
-                    m.name.contains("port", ignoreCase = true) && p == Long::class.javaPrimitiveType ->
-                        m.invoke(hostObj, hud.port.toLong())
-                    m.name.contains("port", ignoreCase = true) && p == Int::class.javaPrimitiveType ->
-                        m.invoke(hostObj, hud.port)
-                    (m.name.contains("pkg", ignoreCase = true) ||
-                        m.name.contains("package", ignoreCase = true) ||
-                        m.name.contains("app", ignoreCase = true)) && p == String::class.java ->
-                        m.invoke(hostObj, pkgFromTxt)
-                    m.name.contains("name", ignoreCase = true) && p == String::class.java ->
-                        m.invoke(hostObj, hud.name)
-                }
-            } catch (_: Throwable) {
             }
         }
         return hostObj
