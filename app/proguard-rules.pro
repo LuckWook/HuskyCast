@@ -1,0 +1,2 @@
+-keep class api.** { *; }
+-keep class go.** { *; }
