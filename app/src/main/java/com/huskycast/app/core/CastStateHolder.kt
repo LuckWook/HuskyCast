@@ -1,6 +1,7 @@
 package com.huskycast.app.core
 
 import android.content.Context
+import android.graphics.Bitmap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,9 +31,16 @@ data class CastStatus(
     val speedKmh: Float = 0f,
     val tripDistanceKm: Float = 0f,
     val hudHost: String = "",
+    // 实时导航信息（同步自后台高德/百度导航）
+    val navActive: Boolean = false,
+    val navPrimaryText: String = "",
+    val navSecondaryText: String = "",
+    val navTurnType: String = "STRAIGHT",
+    // 实时音乐信息（同步自汽水音乐/网易云等）
     val mediaTitle: String = "汽水音乐",
-    val mediaArtist: String = "点击同步当前播放歌名",
+    val mediaArtist: String = "点击右上角授权同步",
     val isMediaPlaying: Boolean = false,
+    val mediaArt: Bitmap? = null,
     val recentLogs: List<String> = emptyList()
 )
 
@@ -66,7 +74,7 @@ object CastStateHolder {
                 val sw = StringWriter()
                 throwable.printStackTrace(PrintWriter(sw))
                 val stackLines = sw.toString().lines().take(12).joinToString("\n")
-                appendToDisk("【CRASH 闪退】线程=${thread.name}: ${throwable.javaClass.simpleName}: ${throwable.message}\n$stackLines")
+                appendToDisk("【CRASH 闪退】线程=${thread.name}:${throwable.javaClass.simpleName}: ${throwable.message}\n$stackLines")
             } catch (_: Throwable) {
             }
             prevHandler?.uncaughtException(thread, throwable)
@@ -79,7 +87,7 @@ object CastStateHolder {
 
     fun log(line: String) {
         val ts = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
-        val formatted = "[$ts] $line"
+        val formatted = "[$ts]$line"
         appendToDisk(formatted)
         _status.value = _status.value.let { cur ->
             val updated = (cur.recentLogs + formatted).takeLast(40)
