@@ -69,7 +69,7 @@ class MainActivity : ComponentActivity() {
                 CastStateHolder.log("=== 启动局域网浏览器投屏 ===")
                 ProjectionForegroundService.ACTION_START_LAN_BROWSER
             } else {
-                CastStateHolder.log("=== 开始新一轮哈士奇 150 投屏连接 ===")
+                CastStateHolder.log("=== 开始新一轮哈士奇 150 录屏投屏 ===")
                 ProjectionForegroundService.ACTION_START
             }
             val svcIntent = Intent(this, ProjectionForegroundService::class.java).apply {
@@ -98,6 +98,13 @@ class MainActivity : ComponentActivity() {
                 )
             ) {
                 HomeScreen(
+                    onStartOffscreenHud = {
+                        CastStateHolder.log("=== 启动真·息屏直推模式 ===")
+                        val svcIntent = Intent(this, ProjectionForegroundService::class.java).apply {
+                            action = ProjectionForegroundService.ACTION_START_OFFSCREEN_HUD
+                        }
+                        startForegroundService(svcIntent)
+                    },
                     onStartSplitDashboard = {
                         pendingLanBrowserMode = false
                         openDashboardAfterGrant = true
@@ -160,6 +167,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun HomeScreen(
+        onStartOffscreenHud: () -> Unit,
         onStartSplitDashboard: () -> Unit,
         onStartSingleAppMirror: () -> Unit,
         onStartLanBrowserMirror: () -> Unit,
@@ -176,7 +184,7 @@ class MainActivity : ComponentActivity() {
                 .statusBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
                 text = "HuskyCast",
@@ -216,39 +224,59 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Primary action buttons
+            // 推荐模式：真·息屏直推（无需录屏权限，按电源键锁屏放兜里依然全程亮屏导航+歌名）
             Button(
                 onClick = {
                     HuskyPrefs.save(this@MainActivity, config)
-                    onStartSplitDashboard()
+                    onStartOffscreenHud()
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5A0)),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .height(54.dp)
             ) {
                 Text(
-                    "一键连接仪表并进入横屏骑行桌面",
+                    "真·息屏直推仪表 (可锁屏放兜里)",
                     color = Color(0xFF07130E),
                     fontWeight = FontWeight.Bold,
                     fontSize = 15.sp
                 )
             }
 
+            // 录屏模式（可看完整高德 3D 地图画面）
             Button(
-                onClick = onStartLanBrowserMirror,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B2B40)),
+                onClick = {
+                    HuskyPrefs.save(this@MainActivity, config)
+                    onStartSplitDashboard()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1D3557)),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
             ) {
                 Text(
+                    "录屏投屏仪表 (可投高德完整地图)",
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp
+                )
+            }
+
+            Button(
+                onClick = onStartLanBrowserMirror,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1B2432)),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+            ) {
+                Text(
                     "局域网浏览器投屏 (电脑/平板测试)",
                     color = Color(0xFF64B5F6),
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp
+                    fontSize = 13.sp
                 )
             }
 
@@ -264,7 +292,7 @@ class MainActivity : ComponentActivity() {
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("单应用投屏(防弹窗)", fontSize = 13.sp)
+                    Text("单应用投屏", fontSize = 13.sp)
                 }
                 OutlinedButton(
                     onClick = onOpenDashboardOnly,
