@@ -4,8 +4,10 @@ import android.content.Context
 import android.net.Network
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import com.huskycast.app.core.CastStateHolder
 import com.huskycast.app.model.HuskyConfig
 import java.lang.reflect.InvocationTargetException
@@ -37,6 +39,8 @@ class RidedaemonTransport : EasyConnTransport {
     private var sessionObj: Any? = null
     private var pushMethod: Method? = null
     private var stopMethod: Method? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
     private val pushedFrames = AtomicLong(0L)
     private val pushErrors = AtomicInteger(0)
 
@@ -49,6 +53,7 @@ class RidedaemonTransport : EasyConnTransport {
             stopSession()
             pushedFrames.set(0L)
             pushErrors.set(0)
+            acquireBackgroundLocks(context)
 
             val dash = discoverDashViaNsd(context, config.expectedPackageName)
             CastStateHolder.log("NSD发现仪表: ${dash.hostName} @ ${dash.ip}:${dash.port}")
@@ -68,7 +73,6 @@ class RidedaemonTransport : EasyConnTransport {
                 config.fps.toLong()
             ) ?: error("newMobileConfig 返回 null")
 
-            // 与哈士奇 150 仪表协商的精确分辨率 800x352 保持一致
             setConfigLong(mobileConfig, "setPhoneScreenWidth", 800L)
             setConfigLong(mobileConfig, "setPhoneScreenHeight", 352L)
             setConfigLong(mobileConfig, "setTargetFPS", config.fps.toLong())
@@ -76,7 +80,8 @@ class RidedaemonTransport : EasyConnTransport {
             setConfigLong(mobileConfig, "setDiscoveryTries", 3L)
             setConfigLong(mobileConfig, "setStartupTimeoutSec", 15L)
             setConfigLong(mobileConfig, "setTeardownTimeoutSec", 5L)
-            setConfigBool(mobileConfig, "setProactivePxcHeartbeatEnabled", true)
+            // 关闭主动心跳探测，防止哈士奇仪表不回复探测包而被误判超时断开
+            setConfigBool(mobileConfig, "setProactivePxcHeartbeatEnabled", false)
             setConfigBool(mobileConfig, "setAppStatusNotifyEnabled", true)
             setConfigString(mobileConfig, "setPhoneBrand", Build.BRAND ?: "Android")
             setConfigString(mobileConfig, "setPhoneModel", Build.MODEL ?: "Phone")
@@ -84,7 +89,7 @@ class RidedaemonTransport : EasyConnTransport {
             setConfigString(mobileConfig, "setTimeZoneID", TimeZone.getDefault().id)
             setConfigLong(mobileConfig, "setTimeZoneOffsetSeconds", (TimeZone.getDefault().rawOffset / 1000).toLong())
 
-            CastStateHolder.log("MobileConfig 已配置: 800x352@${config.fps}fps")
+            CastStateHolder.log("MobileConfig 已配置: 800x352@${config.fps}fps (已开启后台保活锁)")
 
             val callbackInterface = Class.forName("api.MobileCallback")
             val callbackProxy = Proxy.newProxyInstance(
@@ -92,14 +97,8 @@ class RidedaemonTransport : EasyConnTransport {
                 arrayOf(callbackInterface)
             ) { _, method, args ->
                 val name = method.name
-                if (!name.contains("frame", ignoreCase = true)) {
-                    val detail = args?.joinToString(", ") { arg ->
-                        when (arg) {
-                            null -> "null"
-                            is ByteArray -> formatPayload(arg)
-                            else -> arg.toString()
-                        }
-                    } ?: ""
+                if (!name.contains("frame", ignoreCase = true) && name != "onEvent") {
+                    val detail = args?.joinToString(", ") { it?.toString() ?: "null" } ?: ""
                     CastStateHolder.log("HUD回调 $name($detail)")
                 }
                 null
@@ -128,7 +127,6 @@ class RidedaemonTransport : EasyConnTransport {
             sessionClass.methods.firstOrNull {
                 it.name == "setECHost" && it.parameterCount == 1
             }?.invoke(session, streamHost)
-            CastStateHolder.log("已绑定主机 ${dash.ip}:${dash.port}")
 
             val startWithFd = sessionClass.methods.firstOrNull {
                 it.name == "startSessionWithSocketFd" && it.parameterCount == 1
@@ -167,15 +165,38 @@ class RidedaemonTransport : EasyConnTransport {
                 it.name == "stopSession" && it.parameterCount == 0
             }
 
-            CastStateHolder.log("握手成功，开始向哈士奇 150 推流！(push=${pushMethod?.name})")
+            CastStateHolder.log("握手成功，开始向哈士奇 150 稳定推流！")
             "${dash.ip}:${dash.port}"
         }
     }
 
-    private fun formatPayload(bytes: ByteArray): String {
-        if (bytes.isEmpty()) return "bytes[0]"
-        val hex = bytes.take(16).joinToString(" ") { "%02X".format(it) }
-        return "len=${bytes.size} hex=[$hex]"
+    private fun acquireBackgroundLocks(context: Context) {
+        val appCtx = context.applicationContext
+        runCatching {
+            val pm = appCtx.getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HuskyCast::StreamWakeLock").apply {
+                setReferenceCounted(false)
+                acquire(4 * 60 * 60 * 1000L)
+            }
+        }
+        runCatching {
+            val wm = appCtx.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "HuskyCast::WifiLock").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+    }
+
+    private fun releaseBackgroundLocks() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+        wakeLock = null
+        runCatching {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        }
+        wifiLock = null
     }
 
     private fun setConfigLong(target: Any, methodName: String, value: Long) {
@@ -263,9 +284,8 @@ class RidedaemonTransport : EasyConnTransport {
         try {
             push.invoke(session, frameBytes)
             val count = pushedFrames.incrementAndGet()
-            if (count == 1L || count == 10L || count == 60L) {
-                val head = frameBytes.take(18).joinToString(" ") { "%02X".format(it) }
-                CastStateHolder.log("已推流第 $count 帧 (size=${frameBytes.size}, key=$isKeyFrame, head=$head)")
+            if (count == 1L || count == 60L) {
+                CastStateHolder.log("已稳定推流 $count 帧 (size=${frameBytes.size}, key=$isKeyFrame)")
             }
         } catch (e: InvocationTargetException) {
             if (pushErrors.incrementAndGet() <= 3) {
@@ -279,6 +299,7 @@ class RidedaemonTransport : EasyConnTransport {
     }
 
     override fun stopSession() {
+        releaseBackgroundLocks()
         val session = sessionObj
         sessionObj = null
         pushMethod = null
