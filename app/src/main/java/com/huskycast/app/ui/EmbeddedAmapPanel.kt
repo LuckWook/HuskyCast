@@ -1,0 +1,657 @@
+package com.huskycast.app.ui
+
+import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.amap.api.location.AMapLocationClient
+import com.amap.api.maps.AMap
+import com.amap.api.maps.CameraUpdateFactory
+import com.amap.api.maps.MapsInitializer
+import com.amap.api.maps.TextureMapView
+import com.amap.api.maps.model.LatLng
+import com.amap.api.maps.model.MyLocationStyle
+import com.amap.api.navi.AMapNavi
+import com.amap.api.navi.AMapNaviView
+import com.amap.api.navi.AMapNaviViewOptions
+import com.amap.api.navi.NaviSetting
+import com.amap.api.navi.SimpleNaviListener
+import com.amap.api.navi.enums.MapStyle
+import com.amap.api.navi.enums.NaviType
+import com.amap.api.navi.model.AMapCalcRouteResult
+import com.amap.api.navi.model.NaviInfo
+import com.amap.api.navi.model.NaviPoi
+import com.amap.api.services.core.ServiceSettings
+import com.amap.api.services.help.Inputtips
+import com.amap.api.services.help.InputtipsQuery
+import com.amap.api.services.help.Tip
+import com.huskycast.app.core.CastStateHolder
+import kotlin.math.roundToInt
+
+private data class LiveNaviHud(
+    val stepRemainMeters: Int = 0,
+    val nextRoadName: String = "",
+    val currentRoadName: String = "",
+    val pathRemainMeters: Int = 0,
+    val pathRemainSeconds: Int = 0,
+    val speedKmh: Int = 0,
+    val voiceText: String = ""
+)
+
+private fun ensureAmapPrivacy(context: Context) {
+    val appCtx = context.applicationContext
+    runCatching {
+        MapsInitializer.updatePrivacyShow(appCtx, true, true)
+        MapsInitializer.updatePrivacyAgree(appCtx, true)
+        AMapLocationClient.updatePrivacyShow(appCtx, true, true)
+        AMapLocationClient.updatePrivacyAgree(appCtx, true)
+        ServiceSettings.updatePrivacyShow(appCtx, true, true)
+        ServiceSettings.updatePrivacyAgree(appCtx, true)
+        NaviSetting.updatePrivacyShow(appCtx, true, true)
+        NaviSetting.updatePrivacyAgree(appCtx, true)
+    }
+}
+
+@Composable
+fun EmbeddedAmapPanel(
+    speedKmh: Float,
+    tripDistanceKm: Float,
+    fpsActual: Int,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // 必须在创建任何高德地图/导航视图前完成隐私合规初始化
+    remember { ensureAmapPrivacy(context); true }
+
+    var currentLatLng by remember { mutableStateOf<LatLng?>(null) }
+    var mapGpsSpeed by remember { mutableStateOf(0f) }
+    var isNavigating by remember { mutableStateOf(false) }
+    var isCalculating by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchTips by remember { mutableStateOf<List<Tip>>(emptyList()) }
+    var destinationName by remember { mutableStateOf("") }
+    var statusBanner by remember { mutableStateOf("") }
+    var naviHud by remember { mutableStateOf(LiveNaviHud()) }
+    var aMapRef by remember { mutableStateOf<AMap?>(null) }
+
+    val amapNavi = remember {
+        runCatching {
+            AMapNavi.getInstance(context.applicationContext).apply {
+                setUseInnerVoice(true, true)
+            }
+        }.onFailure {
+            CastStateHolder.log("AmapNavi init failed: ${it.message}")
+        }.getOrNull()
+    }
+
+    // 注册高德导航核心回调
+    DisposableEffect(amapNavi) {
+        val listener = object : SimpleNaviListener() {
+            override fun onCalculateRouteSuccess(routeResult: AMapCalcRouteResult?) {
+                isCalculating = false
+                statusBanner = ""
+                isNavigating = true
+                amapNavi?.startNavi(NaviType.GPS)
+                CastStateHolder.log("高德导航: 算路成功，开始实时导航 -> $destinationName")
+            }
+
+            override fun onCalculateRouteFailure(routeResult: AMapCalcRouteResult?) {
+                isCalculating = false
+                val code = routeResult?.errorCode ?: -1
+                statusBanner = "算路失败(错误码 $code)，请检查网络/定位"
+                CastStateHolder.log("高德导航: 算路失败 code=$code")
+            }
+
+            override fun onNaviInfoUpdate(naviInfo: NaviInfo?) {
+                if (naviInfo == null) return
+                naviHud = LiveNaviHud(
+                    stepRemainMeters = naviInfo.curStepRetainDistance,
+                    nextRoadName = naviInfo.nextRoadName ?: "",
+                    currentRoadName = naviInfo.currentRoadName ?: "",
+                    pathRemainMeters = naviInfo.pathRetainDistance,
+                    pathRemainSeconds = naviInfo.pathRetainTime,
+                    speedKmh = naviInfo.currentSpeed,
+                    voiceText = naviHud.voiceText
+                )
+            }
+
+            override fun onGetNavigationText(text: String?) {
+                if (!text.isNullOrBlank()) {
+                    naviHud = naviHud.copy(voiceText = text)
+                }
+            }
+
+            override fun onArriveDestination() {
+                statusBanner = "已到达目的地：$destinationName"
+                isNavigating = false
+                amapNavi?.stopNavi()
+            }
+        }
+        amapNavi?.addAMapNaviListener(listener)
+        onDispose {
+            amapNavi?.removeAMapNaviListener(listener)
+            runCatching { amapNavi?.stopNavi() }
+        }
+    }
+
+    fun triggerSearch(keyword: String) {
+        if (keyword.isBlank()) {
+            searchTips = emptyList()
+            return
+        }
+        runCatching {
+            val query = InputtipsQuery(keyword, "")
+            val inputTips = Inputtips(context, query)
+            inputTips.setInputtipsListener { list, rCode ->
+                if (rCode == 1000 && list != null) {
+                    searchTips = list.filter { it.point != null }.take(8)
+                } else {
+                    statusBanner = "搜索异常(码 $rCode)"
+                }
+            }
+            inputTips.requestInputtipsAsyn()
+        }
+    }
+
+    fun startNavigationTo(tip: Tip) {
+        val pt = tip.point ?: return
+        val navi = amapNavi ?: run {
+            statusBanner = "导航引擎未就绪"
+            return
+        }
+        destinationName = tip.name ?: "目的地"
+        showSearch = false
+        isCalculating = true
+        statusBanner = "正在规划摩托路线(避开高速)..."
+
+        val startPoi = currentLatLng?.let { NaviPoi("我的位置", it, "") }
+        val endPoi = NaviPoi(destinationName, LatLng(pt.latitude, pt.longitude), tip.poiID ?: "")
+        // 躲避拥堵 = true，不走高速 = true（适合 150cc 踏板）
+        val strategy = runCatching {
+            navi.strategyConvert(true, true, false, false, false)
+        }.getOrDefault(0)
+
+        val ok = runCatching {
+            navi.calculateDriveRoute(startPoi, endPoi, null, strategy)
+        }.getOrDefault(false)
+
+        if (!ok) {
+            isCalculating = false
+            statusBanner = "发起算路失败，请等待定位成功"
+        }
+    }
+
+    fun stopNavigation() {
+        runCatching { amapNavi?.stopNavi() }
+        isNavigating = false
+        isCalculating = false
+        statusBanner = ""
+    }
+
+    val displaySpeed = when {
+        isNavigating && naviHud.speedKmh > 0 -> naviHud.speedKmh
+        speedKmh > 0.5f -> speedKmh.roundToInt()
+        else -> mapGpsSpeed.roundToInt()
+    }
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color(0xFF0E141C))
+    ) {
+        if (!isNavigating) {
+            // ===== 模式 1：巡航暗夜 3D 地图（TextureMapView，圆角与投屏采集完美兼容） =====
+            val mapView = remember {
+                TextureMapView(context).apply {
+                    onCreate(null)
+                }
+            }
+            DisposableEffect(lifecycleOwner, mapView) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_RESUME -> mapView.onResume()
+                        Lifecycle.Event.ON_PAUSE -> mapView.onPause()
+                        Lifecycle.Event.ON_DESTROY -> mapView.onDestroy()
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                mapView.onResume()
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                    mapView.onPause()
+                    mapView.onDestroy()
+                }
+            }
+
+            AndroidView(
+                factory = {
+                    mapView.also { mv ->
+                        val aMap = mv.map
+                        aMapRef = aMap
+                        aMap.mapType = AMap.MAP_TYPE_NIGHT
+                        aMap.isTrafficEnabled = true
+                        aMap.showBuildings(true)
+                        aMap.uiSettings.apply {
+                            isZoomControlsEnabled = false
+                            isMyLocationButtonEnabled = false
+                            isCompassEnabled = false
+                            isScaleControlsEnabled = false
+                        }
+                        val locStyle = MyLocationStyle().apply {
+                            myLocationType(MyLocationStyle.LOCATION_TYPE_LOCATION_ROTATE)
+                            interval(2000L)
+                            showMyLocation(true)
+                        }
+                        aMap.myLocationStyle = locStyle
+                        aMap.isMyLocationEnabled = true
+                        aMap.moveCamera(CameraUpdateFactory.zoomTo(16.5f))
+                        aMap.setOnMyLocationChangeListener { loc ->
+                            if (loc != null && (loc.latitude != 0.0 || loc.longitude != 0.0)) {
+                                currentLatLng = LatLng(loc.latitude, loc.longitude)
+                                mapGpsSpeed = (loc.speed * 3.6f).coerceAtLeast(0f)
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // 顶部悬浮栏：搜索入口 + 附近加油 + FPS
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xD9141C26))
+                        .clickable { showSearch = true }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = Color(0xFF4DA3FF),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (isCalculating) "正在算路..." else "去哪儿？点击高德导航",
+                        color = Color(0xFFE5ECF4),
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xD9141C26))
+                        .clickable {
+                            searchQuery = "加油站"
+                            showSearch = true
+                            triggerSearch("加油站")
+                        }
+                        .padding(horizontal = 11.dp, vertical = 9.dp)
+                ) {
+                    Text(
+                        text = "加油",
+                        color = Color(0xFF2FE6A6),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xCC101720))
+                        .padding(horizontal = 9.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = "800×352 · $fpsActual FPS",
+                        color = Color(0xFFAEC0D6),
+                        fontSize = 11.sp
+                    )
+                }
+            }
+
+            // 右下角：回正定位按钮
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(12.dp)
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xD9141C26))
+                    .clickable {
+                        currentLatLng?.let {
+                            aMapRef?.animateCamera(CameraUpdateFactory.newLatLngZoom(it, 17f))
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MyLocation,
+                    contentDescription = "定位",
+                    tint = Color(0xFF4DA3FF),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            // 左下角：半透明速度与里程胶囊
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(12.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xD90E141C))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Text(
+                    text = String.format("%02d", displaySpeed),
+                    color = Color.White,
+                    fontSize = 34.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 36.sp
+                )
+                Spacer(Modifier.width(6.dp))
+                Column(modifier = Modifier.padding(bottom = 3.dp)) {
+                    Text("km/h", color = Color(0xFF9EB0C6), fontSize = 11.sp)
+                    Text(
+                        text = String.format("本次 %.1f km", tripDistanceKm),
+                        color = Color(0xFF2FE6A6),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        } else {
+            // ===== 模式 2：实时 3D 导航视图（直接嵌在红框内） =====
+            val naviView = remember {
+                AMapNaviView(context).apply {
+                    onCreate(null)
+                    val opts = viewOptions ?: AMapNaviViewOptions()
+                    opts.setMapStyle(MapStyle.NIGHT, "")
+                    opts.setLayoutVisible(false)
+                    opts.setTrafficLine(true)
+                    opts.setAutoChangeZoom(true)
+                    opts.setNaviArrowVisible(true)
+                    viewOptions = opts
+                }
+            }
+            DisposableEffect(lifecycleOwner, naviView) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_RESUME -> naviView.onResume()
+                        Lifecycle.Event.ON_PAUSE -> naviView.onPause()
+                        Lifecycle.Event.ON_DESTROY -> naviView.onDestroy()
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                naviView.onResume()
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                    naviView.onPause()
+                    naviView.onDestroy()
+                }
+            }
+
+            AndroidView(
+                factory = { naviView },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // 顶部 CarPlay 风格导航指引横幅
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .padding(10.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xEB0D1D17))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Navigation,
+                    contentDescription = null,
+                    tint = Color(0xFF2FE6A6),
+                    modifier = Modifier.size(28.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = formatMeters(naviHud.stepRemainMeters) +
+                            if (naviHud.nextRoadName.isNotBlank()) " 进入 ${naviHud.nextRoadName}" else " 沿当前道路行驶",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "剩余 ${formatMeters(naviHud.pathRemainMeters)} · 约 ${formatDuration(naviHud.pathRemainSeconds)} · $destinationName",
+                        color = Color(0xFF9DE6C8),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF3A1D22))
+                        .clickable { stopNavigation() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "结束",
+                        color = Color(0xFFFF7A85),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            // 左下角实时车速胶囊
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(12.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xE00E141C))
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "${String.format("%02d", displaySpeed)} km/h",
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        // 状态提示条（算路失败/到达提示）
+        if (statusBanner.isNotBlank() && !showSearch) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 12.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xE61B2430))
+                    .clickable { statusBanner = "" }
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(statusBanner, color = Color(0xFFFFD166), fontSize = 12.sp)
+            }
+        }
+
+        // ===== 目的地搜索浮层（直接在红框内完成，不切出 App） =====
+        if (showSearch) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xF50E141C))
+                    .padding(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF1A2432))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = Color(0xFF4DA3FF),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = {
+                                searchQuery = it
+                                triggerSearch(it)
+                            },
+                            singleLine = true,
+                            textStyle = TextStyle(color = Color.White, fontSize = 14.sp),
+                            cursorBrush = SolidColor(Color(0xFF2FE6A6)),
+                            modifier = Modifier.fillMaxWidth(),
+                            decorationBox = { inner ->
+                                if (searchQuery.isEmpty()) {
+                                    Text("输入目的地名称...", color = Color(0xFF7D90A8), fontSize = 14.sp)
+                                }
+                                inner()
+                            }
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF253244))
+                            .clickable { showSearch = false }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Text("取消", color = Color(0xFFD5E1EE), fontSize = 13.sp)
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(searchTips) { tip ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF17202C))
+                                .clickable { startNavigationTo(tip) }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Place,
+                                contentDescription = null,
+                                tint = Color(0xFF2FE6A6),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = tip.name ?: "",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val sub = listOfNotNull(tip.district, tip.address)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" · ")
+                                if (sub.isNotBlank()) {
+                                    Text(
+                                        text = sub,
+                                        color = Color(0xFF8FA3BA),
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "导航",
+                                color = Color(0xFF4DA3FF),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatMeters(meters: Int): String {
+    return when {
+        meters <= 0 -> "0米"
+        meters < 1000 -> "${meters}米"
+        else -> String.format("%.1f公里", meters / 1000f)
+    }
+}
+
+private fun formatDuration(seconds: Int): String {
+    val mins = (seconds / 60).coerceAtLeast(1)
+    return if (mins < 60) "${mins}分钟" else "${mins / 60}小时${mins % 60}分"
+}
