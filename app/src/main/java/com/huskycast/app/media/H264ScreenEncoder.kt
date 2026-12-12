@@ -12,10 +12,6 @@ import com.huskycast.app.model.HuskyConfig
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Encodes the Android screen / single app into H.264 Annex-B Access Units tailored for
- * EasyConn motorcycle TFT decoders (Baseline profile, frequent IDR frames, AUD prefix).
- */
 class H264ScreenEncoder(
     private val mediaProjection: MediaProjection,
     private val config: HuskyConfig,
@@ -43,7 +39,6 @@ class H264ScreenEncoder(
             )
             setInteger(MediaFormat.KEY_BIT_RATE, config.bitrateBps)
             setInteger(MediaFormat.KEY_FRAME_RATE, config.fps)
-            // EasyConn motorcycle decoders tolerate little reference loss -> frequent IDR frames
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             setInteger(
                 MediaFormat.KEY_PROFILE,
@@ -83,7 +78,9 @@ class H264ScreenEncoder(
         var totalSent = 0L
 
         while (running.get()) {
-            val outIndex = runCatching { encoder.dequeueOutputBuffer(info, 25_000) }.getOrElse {
+            val outIndex = try {
+                encoder.dequeueOutputBuffer(info, 25_000)
+            } catch (_: Throwable) {
                 break
             }
             if (outIndex >= 0) {
@@ -123,7 +120,6 @@ class H264ScreenEncoder(
 
     private fun buildAnnexBAccessUnit(rawFrame: ByteArray, isKeyFrame: Boolean): ByteArray {
         val out = ByteArrayOutputStream(rawFrame.size + 64)
-        // AUD NAL unit (00 00 00 01 09 F0) expected by EasyConn motorcycle decoders
         out.write(byteArrayOf(0x00, 0x00, 0x00, 0x01, 0x09, 0xF0.toByte()))
         if (isKeyFrame) {
             cachedSpsPps?.let { out.write(it) }
