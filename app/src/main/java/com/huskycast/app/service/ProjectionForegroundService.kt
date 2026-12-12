@@ -115,7 +115,7 @@ class ProjectionForegroundService : Service() {
                     it.copy(state = ConnectionState.DISCOVERING_HUD, message = "正在与哈士奇 150 握手...")
                 }
 
-                val startRes = transport.startSession(config)
+                val startRes = transport.startSession(this@ProjectionForegroundService, config)
                 if (startRes.isSuccess) {
                     val host = startRes.getOrDefault("EasyConn")
                     retryDelayMs = 3000L
