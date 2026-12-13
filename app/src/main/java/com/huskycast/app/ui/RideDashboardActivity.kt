@@ -10,6 +10,7 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Bundle
 import android.os.SystemClock
@@ -52,6 +53,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.huskycast.app.MainActivity
 import com.huskycast.app.core.CastStateHolder
 import com.huskycast.app.core.ConnectionState
+import com.huskycast.app.service.FloatingMusicOverlayService
 import com.huskycast.app.service.HuskyMediaListenerService
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -94,6 +96,12 @@ class RideDashboardActivity : ComponentActivity() {
         window.decorView.post {
             runCatching { hideSystemBars() }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 回到 HuskyCast 骑行桌面时自动隐藏悬浮音乐条，避免与右侧卡片重复
+        FloatingMusicOverlayService.stop(this)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -196,10 +204,11 @@ private fun RideDashboardScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    // 蓝色图标：一键启动高德 App 完整版 + 悬浮汽水音乐条
                     DockAppIcon(
                         icon = Icons.Rounded.Navigation,
                         bgColor = Color(0xFF1A7BFF),
-                        onClick = { showAppGrid = false }
+                        onClick = { launchFullAmapWithMusicOverlay(context) }
                     )
                     DockAppIcon(
                         icon = Icons.Rounded.MusicNote,
@@ -271,7 +280,7 @@ private fun RideDashboardScreen(
                                 .clip(RoundedCornerShape(22.dp))
                                 .background(Color(0xFF111924))
                                 .border(1.dp, Color(0xFF233042), RoundedCornerShape(22.dp))
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
@@ -284,7 +293,7 @@ private fun RideDashboardScreen(
                                 Text(
                                     text = status.message.ifBlank { "SYM HUSKY 150" },
                                     color = Color.White,
-                                    fontSize = 15.sp,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -297,12 +306,31 @@ private fun RideDashboardScreen(
                                 )
                             }
 
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(6.dp))
+
+                            // 一键启动高德完整版（带红绿灯读秒 + 悬浮音乐条）
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xFF1A7BFF))
+                                    .clickable { launchFullAmapWithMusicOverlay(context) }
+                                    .padding(horizontal = 10.dp, vertical = 11.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "高德",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            Spacer(Modifier.width(6.dp))
 
                             Box(
                                 modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(if (antiTouchNightMode) Color(0xFF143C2F) else Color(0xFF1D2836))
                                     .clickable {
                                         antiTouchNightMode = !antiTouchNightMode
@@ -320,16 +348,16 @@ private fun RideDashboardScreen(
                                     imageVector = Icons.Rounded.NightsStay,
                                     contentDescription = "省电防误触",
                                     tint = Color(0xFF2FE6A6),
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
 
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(6.dp))
 
                             Box(
                                 modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(Color(0xFF1D2836))
                                     .clickable { onOpenMainSettings() },
                                 contentAlignment = Alignment.Center
@@ -338,7 +366,7 @@ private fun RideDashboardScreen(
                                     imageVector = Icons.Rounded.Settings,
                                     contentDescription = "控制台",
                                     tint = Color(0xFFC9D6E5),
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
@@ -452,7 +480,6 @@ private fun RideDashboardScreen(
                                                 if (ctrl != null) {
                                                     if (mediaUi.isPlaying) ctrl.pause() else ctrl.play()
                                                 } else {
-                                                    // 优先不跳转 App，直接后台静默唤醒汽水音乐播放
                                                     sendBackgroundMediaKey(context, KeyEvent.KEYCODE_MEDIA_PLAY)
                                                     Toast.makeText(
                                                         context,
@@ -519,6 +546,27 @@ private fun RideDashboardScreen(
     }
 }
 
+private fun launchFullAmapWithMusicOverlay(context: Context) {
+    if (!Settings.canDrawOverlays(context)) {
+        Toast.makeText(
+            context,
+            "请先开启 HuskyCast「悬浮窗」权限，再点一次即可进入高德完整导航",
+            Toast.LENGTH_LONG
+        ).show()
+        runCatching {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            context.startActivity(intent)
+        }
+        return
+    }
+
+    FloatingMusicOverlayService.start(context)
+    launchExternalApp(context, "com.autonavi.minimap", "高德地图")
+}
+
 @Composable
 private fun DockAppIcon(
     icon: ImageVector,
@@ -550,13 +598,13 @@ private fun CarPlayAppGrid(
 ) {
     val context = LocalContext.current
     val items = listOf(
-        Triple("内嵌导航", Icons.Rounded.Navigation, Color(0xFF1A7BFF)) to { onBackToSplit() },
+        Triple("高德完整版", Icons.Rounded.Navigation, Color(0xFF1A7BFF)) to {
+            launchFullAmapWithMusicOverlay(context)
+        },
         Triple("汽水音乐", Icons.Rounded.MusicNote, Color(0xFF00C985)) to {
             launchExternalApp(context, "com.luna.music", "汽水音乐")
         },
-        Triple("高德地图", Icons.Rounded.Explore, Color(0xFF2196F3)) to {
-            launchExternalApp(context, "com.autonavi.minimap", "高德地图")
-        },
+        Triple("内嵌分屏", Icons.Rounded.Explore, Color(0xFF2196F3)) to { onBackToSplit() },
         Triple("百度地图", Icons.Rounded.Map, Color(0xFF25B35D)) to {
             launchExternalApp(context, "com.baidu.BaiduMap", "百度地图")
         },
@@ -647,19 +695,15 @@ private fun sendBackgroundMediaKey(context: Context, keyCode: Int) {
         val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0)
         val up = KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0)
 
-        // 1. 优先向汽水音乐定向发送媒体按键广播（不切前台）
-        val lunaDown = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
+        context.sendBroadcast(Intent(Intent.ACTION_MEDIA_BUTTON).apply {
             setPackage("com.luna.music")
             putExtra(Intent.EXTRA_KEY_EVENT, down)
-        }
-        val lunaUp = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
+        })
+        context.sendBroadcast(Intent(Intent.ACTION_MEDIA_BUTTON).apply {
             setPackage("com.luna.music")
             putExtra(Intent.EXTRA_KEY_EVENT, up)
-        }
-        context.sendBroadcast(lunaDown)
-        context.sendBroadcast(lunaUp)
+        })
 
-        // 2. 同时分发系统全局硬件媒体键（等同蓝牙耳机播放键）
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         audioManager.dispatchMediaKeyEvent(down)
         audioManager.dispatchMediaKeyEvent(up)
