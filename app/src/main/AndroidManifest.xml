@@ -1,29 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 网络与 Wi-Fi -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
-    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" />
-
-    <!-- 定位（高德 3D 地图 + 导航必需） -->
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-
-    <!-- 蓝牙（EasyConn BLE 连接） -->
-    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-
-    <!-- 前台投屏服务、悬浮窗与防休眠 -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <queries>
         <package android:name="com.autonavi.minimap" />
@@ -31,23 +31,25 @@
         <package android:name="com.luna.music" />
         <package android:name="com.netease.cloudmusic" />
         <package android:name="com.tencent.qqmusic" />
+        <intent>
+            <action android:name="android.intent.action.MEDIA_BUTTON" />
+        </intent>
+        <intent>
+            <action android:name="android.media.browse.MediaBrowserService" />
+        </intent>
     </queries>
 
     <application
         android:allowBackup="true"
-        android:icon="@drawable/ic_husky_logo"
-        android:roundIcon="@drawable/ic_husky_logo"
         android:label="HuskyCast"
         android:supportsRtl="true"
-        android:usesCleartextTraffic="true"
-        android:theme="@style/Theme.HuskyCast">
+        android:theme="@style/Theme.HuskyCast"
+        android:usesCleartextTraffic="true">
 
-        <!-- 高德地图 Key（由 GitHub Secrets AMAP_API_KEY 在编译时自动注入） -->
         <meta-data
             android:name="com.amap.api.v2.apikey"
             android:value="${AMAP_API_KEY}" />
 
-        <!-- 高德定位后台服务 -->
         <service android:name="com.amap.api.location.APSService" />
 
         <activity
@@ -72,21 +74,21 @@
             android:name=".service.ProjectionForegroundService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="mediaProjection|dataSync" />
-
-        <service
-            android:name=".service.FloatingMusicOverlayService"
-            android:enabled="true"
-            android:exported="false" />
+            android:foregroundServiceType="mediaProjection" />
 
         <service
             android:name=".service.HuskyMediaListenerService"
             android:exported="true"
-            android:label="HuskyCast 媒体与导航同步"
+            android:label="HuskyCast 媒体同步"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <service
+            android:name=".service.FloatingMusicOverlayService"
+            android:enabled="true"
+            android:exported="false" />
     </application>
 </manifest>
