@@ -21,6 +21,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.TypedValue
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -38,6 +39,7 @@ import kotlin.math.abs
  * 叠在高德地图 App 上方的 CarPlay 风格悬浮汽水音乐控制条：
  * - 实时同步汽水音乐专辑封面、歌名、歌手
  * - 优先走 MediaController 控制，后台休眠时自动发送硬件媒体键静默唤醒播放
+ * - 内置「🌙 伪息屏防误触」：手机背光降至 1% + 全屏透明防误触层，车机保持满亮度不黑屏（双击唤醒）
  * - 支持自由拖动位置、一键折叠为小圆球、一键返回 HuskyCast
  */
 class FloatingMusicOverlayService : Service() {
@@ -59,6 +61,7 @@ class FloatingMusicOverlayService : Service() {
 
     private lateinit var windowManager: WindowManager
     private var rootView: View? = null
+    private var antiTouchShieldView: View? = null
     private lateinit var layoutParams: WindowManager.LayoutParams
 
     private var expandedCard: LinearLayout? = null
@@ -95,6 +98,7 @@ class FloatingMusicOverlayService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(refreshRunnable)
+        disableAntiTouchShield()
         rootView?.let { runCatching { windowManager.removeView(it) } }
         rootView = null
         super.onDestroy()
@@ -139,10 +143,10 @@ class FloatingMusicOverlayService : Service() {
             orientation = LinearLayout.VERTICAL
             background = roundedBg(Color.parseColor("#E6111924"), Color.parseColor("#2E4057"), 18)
             setPadding(dp(10), dp(8), dp(10), dp(8))
-            layoutParams = LinearLayout.LayoutParams(dp(236), LinearLayout.LayoutParams.WRAP_CONTENT)
+            layoutParams = LinearLayout.LayoutParams(dp(250), LinearLayout.LayoutParams.WRAP_CONTENT)
         }
 
-        // 上半行：封面 + 歌名/歌手 + 折叠 & 返回按钮
+        // 上半行：封面 + 歌名/歌手 + 桌面 & 折叠按钮
         val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -211,7 +215,7 @@ class FloatingMusicOverlayService : Service() {
         topRow.addView(homeBtn)
         topRow.addView(minBtn)
 
-        // 下半行：上一曲 / 播放暂停 / 下一曲 / 关闭
+        // 下半行：上一曲 / 播放暂停 / 下一曲 / 🌙 伪息屏防误触 / 关闭
         val ctrlRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -244,6 +248,10 @@ class FloatingMusicOverlayService : Service() {
             else sendBackgroundMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
         }
 
+        val moonBtn = makeControlBtn("🌙", Color.parseColor("#2FE6A6"), Color.parseColor("#14332A")) {
+            enableAntiTouchShield()
+        }
+
         val closeBtn = makeControlBtn("✕", Color.parseColor("#FF7A85"), Color.parseColor("#2A1B22")) {
             stopSelf()
         }
@@ -251,6 +259,7 @@ class FloatingMusicOverlayService : Service() {
         ctrlRow.addView(prevBtn)
         ctrlRow.addView(playBtn)
         ctrlRow.addView(nextBtn)
+        ctrlRow.addView(moonBtn)
         ctrlRow.addView(closeBtn)
 
         card.addView(topRow)
@@ -260,7 +269,6 @@ class FloatingMusicOverlayService : Service() {
         container.addView(bubble)
         container.addView(card)
 
-        // 支持自由拖动悬浮卡片
         attachDragListener(card)
         attachDragListener(bubble)
 
@@ -269,6 +277,7 @@ class FloatingMusicOverlayService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -279,6 +288,65 @@ class FloatingMusicOverlayService : Service() {
 
         rootView = container
         runCatching { windowManager.addView(container, layoutParams) }
+    }
+
+    /**
+     * 开启全屏透明防误触层 + 手机背光降至 1%：
+     * - 手机屏幕极低亮度省电、放口袋完全防误触
+     * - 因为未触发系统锁屏，仪表端继续满亮度正常显示高德导航与汽水音乐
+     * - 双击屏幕任意位置即可解除
+     */
+    private fun enableAntiTouchShield() {
+        if (antiTouchShieldView != null) return
+
+        val detector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                disableAntiTouchShield()
+                Toast.makeText(
+                    this@FloatingMusicOverlayService,
+                    "已退出省电防误触模式",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return true
+            }
+        })
+
+        val shield = View(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnTouchListener { _, event ->
+                detector.onTouchEvent(event)
+                true
+            }
+        }
+
+        val shieldParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            screenBrightness = 0.01f
+        }
+
+        antiTouchShieldView = shield
+        runCatching {
+            windowManager.addView(shield, shieldParams)
+            Toast.makeText(
+                this,
+                "已开启省电防误触（车机不黑屏，双击屏幕唤醒）",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private fun disableAntiTouchShield() {
+        antiTouchShieldView?.let {
+            runCatching { windowManager.removeView(it) }
+        }
+        antiTouchShieldView = null
     }
 
     private fun makeMiniBtn(label: String, textColor: Int, onClick: () -> Unit): TextView {
@@ -307,13 +375,13 @@ class FloatingMusicOverlayService : Service() {
         return TextView(this).apply {
             text = symbol
             setTextColor(textColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             background = roundedBg(bgColor, Color.TRANSPARENT, 12)
             layoutParams = LinearLayout.LayoutParams(0, dp(34), 1f).apply {
-                marginStart = dp(3)
-                marginEnd = dp(3)
+                marginStart = dp(2)
+                marginEnd = dp(2)
             }
             setOnClickListener { onClick() }
         }
@@ -343,7 +411,7 @@ class FloatingMusicOverlayService : Service() {
                     false
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (touchX - event.rawX).toInt() // Gravity.END 时向左滑 x 增大
+                    val dx = (touchX - event.rawX).toInt()
                     val dy = (event.rawY - touchY).toInt()
                     if (abs(dx) > 10 || abs(dy) > 10) {
                         moved = true
